@@ -79,10 +79,10 @@ test("Cloudflare creates the issue after durable enqueue without posting the rep
   const effects=[], promises=[];
   const env={ISSUE_QUEUE_KEY:"queue-key",GITHUB_ISSUE_CREATE_TOKEN:"synthetic-token",
     REPORT_LIMIT:{limit:async ({key})=>{effects.push(key.startsWith("report:")?"intake":"create-limit");return {success:true};}},
-    REPORTS:{put:async key=>{effects.push(key.startsWith("report:")?"store":"queue");}}};
+    REPORTS:{put:async key=>{effects.push(key.startsWith("report:")?"store":key.startsWith("direct-ticket:")?"direct-record":"queue");}}};
   const ctx={waitUntil:p=>promises.push(p)};
   t.mock.method(globalThis,"fetch",async (url,opts)=>{
-    assert.deepEqual(effects,["intake","store","queue","create-limit"]);
+    assert.deepEqual(effects,["intake","store","direct-record","create-limit"]);
     assert.equal(url,"https://api.github.com/repos/itschase/BlockTok/issues");
     assert.equal(opts.redirect,"error");
     const issue=JSON.parse(opts.body);
@@ -98,7 +98,7 @@ test("Cloudflare creates the issue after durable enqueue without posting the rep
   }),env,ctx);
   assert.equal((await post()).status,201);
   await Promise.all(promises);
-  assert.ok(effects.includes("create"));
+  assert.deepEqual(effects,["intake","store","direct-record","create-limit","create","direct-record"]);
   env.GITHUB_ISSUE_CREATE_TOKEN="";
   effects.length=0;
   assert.equal((await post()).status,201);

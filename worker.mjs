@@ -100,7 +100,7 @@ async function receive(request, env, ctx) {
     expirationTtl: RETENTION, metadata: { createdAt, blocktok: report.blocktok, events: report.events.length }
   });
   // Non-blocking: a filing-queue failure must not cause a duplicate report upload.
-  if ((env.ISSUE_QUEUE_KEY || env.PRIVATE_TICKET_KEY) && ctx)
+  if ((env.ISSUE_QUEUE_KEY || env.PRIVATE_TICKET_KEY || env.GITHUB_ISSUE_CREATE_TOKEN) && ctx)
     ctx.waitUntil(enqueueDiagnostic(env,id,report.blocktok).catch(
       () => console.error("Could not enqueue a private diagnostic ticket.")));
   return json({ id }, 201);
@@ -112,11 +112,14 @@ async function ticketMarker(id) {
   return Array.from(hash,b=>b.toString(16).padStart(2,"0")).join("");
 }
 async function enqueueDiagnostic(env,id,version) {
-  await env.REPORTS.put("private-ticket:" + id, id, {expirationTtl:RETENTION,metadata:{blocktok:version}});
-  if (!env.GITHUB_ISSUE_CREATE_TOKEN) return;
+  const options={expirationTtl:RETENTION,metadata:{blocktok:version}};
+  const enqueue=()=>env.REPORTS.put("private-ticket:" + id,id,options);
+  if (!env.GITHUB_ISSUE_CREATE_TOKEN) return await enqueue();
+  // Separate this from scheduled filing; they must not race to file the same report.
+  await env.REPORTS.put("direct-ticket:" + id,id,options);
   try {
     const limited = await env.REPORT_LIMIT.limit({key:"blocktok-issue-create:global"});
-    if (!limited.success) return;
+    if (!limited.success) return await enqueue();
     const marker=await ticketMarker(id);
     const response=await fetch("https://api.github.com/repos/itschase/BlockTok/issues",{
       method:"POST",redirect:"error",signal:AbortSignal.timeout(8000),
@@ -132,11 +135,14 @@ async function enqueueDiagnostic(env,id,version) {
     });
     if (response.status!==201) {
       console.warn("BlockTok issue creation did not succeed.");
+      if ([400,401,403,404,422,429].includes(response.status)) await enqueue();
       return;
     }
     const issue=await response.json();
-    if(Number.isSafeInteger(issue.number)&&issue.number>0)
+    if(Number.isSafeInteger(issue.number)&&issue.number>0) {
+      await env.REPORTS.put("direct-ticket:" + id,String(issue.number),options);
       console.log("Created BlockTok diagnostic issue #"+issue.number+".");
+    }
     else console.warn("BlockTok issue creation returned no verified issue number.");
   } catch {
     // The receipt remains available; do not blindly retry an uncertain POST.
