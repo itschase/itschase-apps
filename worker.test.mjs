@@ -41,8 +41,12 @@ test("public intake validates and rate limits reports while review remains priva
   const detailed = { ...body, schema: 2, events: [[100, "external", "observed", 7,
     ["Other open requested", "Caller frame: bundled module", "Stack frame: GTok", "UI class: TTKController",
       "Native selector: dislikeAction:"]],
-    [200, "external", "visible", 7, ["Native LIVE stream cover cleared"]]] };
+    [200, "external", "visible", 7, ["Native LIVE stream cover cleared", "External open accepted by iOS"]],
+    [250, "block", "observed", 1, ["Native reply arrived late", "Native reply confirmed"]], [300, "network", "success", 2, ["DNS phase observed", "HTTP 2xx response"]]] };
   assert.equal((await submit(detailed)).status, 201);
+  detailed.events[1][4].push("External open accepted by iOS appended text");
+  assert.equal((await submit(detailed)).status, 400);
+  detailed.events[1][4].pop();
   detailed.events[0][4].push("https://example.invalid/private");
   assert.equal((await submit(detailed)).status, 400);
 });
