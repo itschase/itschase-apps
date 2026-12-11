@@ -38,8 +38,9 @@ test("public intake validates and rate limits reports while review remains priva
   assert.deepEqual((await (await call("/blocktok/inbox/" + id, review)).json()).report, body);
   assert.equal((await (await call("/blocktok/inbox", review)).json()).reports[0].id, id);
   assert.equal((await call("/blocktok/inbox/", { headers: { Authorization: "Basic " + btoa("reviewer:test-review"), Accept: "text/html" } })).status, 200);
-  const detailed = { ...body, schema: 2, events: [[100, "external", "observed", 0,
-    ["Other open requested", "Caller frame: bundled module", "OECTuringNavigationController"]]] };
+  const detailed = { ...body, schema: 2, events: [[100, "external", "observed", 7,
+    ["Other open requested", "Caller frame: bundled module", "Stack frame: GTok"]],
+    [200, "external", "visible", 7, ["Native LIVE stream cover cleared"]]] };
   assert.equal((await submit(detailed)).status, 201);
   detailed.events[0][4].push("https://example.invalid/private");
   assert.equal((await submit(detailed)).status, 400);

@@ -20,7 +20,9 @@ const DETAILS = new Set(("For You,Search,LIVE,Drama matched,Shop matched,Drama s
   "OECTuringNavigationController,TTKECFeedCustomAnchorView,TTKECAnchorLabel,Manual LIVE already confirmed,Playback window lacks focus," +
   "Caller frame: app executable,Caller frame: bundled module,Caller frame: outside app bundle,Caller frame: unverified," +
   "Search owner mismatch,LIVE Shop paused after external open,TikTok version unsupported for native detectors," +
-  "LIVE action deferred for cover or handoff,LIVE handoff awaiting playback return").split(","));
+  "LIVE action deferred for cover or handoff,LIVE handoff awaiting playback return," +
+  "Stack frame: ASJTok,Stack frame: Infinitok,Stack frame: GTok,Stack frame: LoadControl,Stack frame: zxPluginsInject," +
+  "Native LIVE stream cover appeared,Native LIVE stream cover cleared").split(","));
 const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
   "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };
