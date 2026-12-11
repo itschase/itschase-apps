@@ -15,3 +15,12 @@ A separate PRIVATE_TICKET_KEY authenticates the receipt-only queue at
 entries alongside the existing seven-day report. The queue key cannot read the
 review inbox. The private GitHub issue links to the report; it does not retain a
 copy of the report. No reports are backfilled.
+
+## Direct issue creation
+
+When GITHUB_ISSUE_CREATE_TOKEN is configured, the Worker creates the public ticket
+as soon as it stores the diagnostic receipt, without a GitHub Actions dispatch.
+Use a fine-grained credential restricted to itschase/BlockTok, with Issues: write
+only. Store it as a Cloudflare secret. The ticket contains only an opaque marker,
+BlockTok release number, and triage fields, never the diagnostic or inbox link.
+Do not switch off scheduled filing until direct creation has been verified.

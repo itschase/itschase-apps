@@ -100,10 +100,54 @@ async function receive(request, env, ctx) {
     expirationTtl: RETENTION, metadata: { createdAt, blocktok: report.blocktok, events: report.events.length }
   });
   // Non-blocking: a filing-queue failure must not cause a duplicate report upload.
-  if ((env.ISSUE_QUEUE_KEY || env.PRIVATE_TICKET_KEY) && ctx)
-    ctx.waitUntil(env.REPORTS.put("private-ticket:" + id, id, {expirationTtl: RETENTION,metadata:{blocktok:report.blocktok}}).catch(
+  if ((env.ISSUE_QUEUE_KEY || env.PRIVATE_TICKET_KEY || env.GITHUB_ISSUE_CREATE_TOKEN) && ctx)
+    ctx.waitUntil(enqueueDiagnostic(env,id,report.blocktok).catch(
       () => console.error("Could not enqueue a private diagnostic ticket.")));
   return json({ id }, 201);
+}
+
+const preciseVersion = value => typeof value==="string"&&/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(value);
+async function ticketMarker(id) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(id)));
+  return Array.from(hash,b=>b.toString(16).padStart(2,"0")).join("");
+}
+async function enqueueDiagnostic(env,id,version) {
+  const options={expirationTtl:RETENTION,metadata:{blocktok:version}};
+  const enqueue=()=>env.REPORTS.put("private-ticket:" + id,id,options);
+  if (!env.GITHUB_ISSUE_CREATE_TOKEN) return await enqueue();
+  // Separate this from scheduled filing; they must not race to file the same report.
+  await env.REPORTS.put("direct-ticket:" + id,id,options);
+  try {
+    const limited = await env.REPORT_LIMIT.limit({key:"blocktok-issue-create:global"});
+    if (!limited.success) return await enqueue();
+    const marker=await ticketMarker(id);
+    const response=await fetch("https://api.github.com/repos/itschase/BlockTok/issues",{
+      method:"POST",redirect:"error",signal:AbortSignal.timeout(8000),
+      headers:{Accept:"application/vnd.github+json","Content-Type":"application/json",
+        "X-GitHub-Api-Version":"2026-03-10","User-Agent":"BlockTok-Diagnostic-Intake",
+        Authorization:"Bearer "+env.GITHUB_ISSUE_CREATE_TOKEN},
+      body:JSON.stringify({
+        title:"BlockTok"+(preciseVersion(version)?" "+version:"")+" diagnostic ("+marker.slice(0,12)+")",
+        body:"<!-- blocktok-diagnostic-ticket:"+marker+" -->\n"+
+          "A BlockTok diagnostic is available for maintainers to review. Its log is not public and is not included in this issue.",
+        assignees:["itschase"],labels:["bug"],type:"Bug",status:"Todo"
+      })
+    });
+    if (response.status!==201) {
+      console.warn("BlockTok issue creation did not succeed.");
+      if ([400,401,403,404,422,429].includes(response.status)) await enqueue();
+      return;
+    }
+    const issue=await response.json();
+    if(Number.isSafeInteger(issue.number)&&issue.number>0) {
+      await env.REPORTS.put("direct-ticket:" + id,String(issue.number),options);
+      console.log("Created BlockTok diagnostic issue #"+issue.number+".");
+    }
+    else console.warn("BlockTok issue creation returned no verified issue number.");
+  } catch {
+    // The receipt remains available; do not blindly retry an uncertain POST.
+    console.warn("BlockTok issue creation could not be confirmed.");
+  }
 }
 
 async function privateTicketQueue(request, env, url, publicQueue = false) {
@@ -118,10 +162,9 @@ async function privateTicketQueue(request, env, url, publicQueue = false) {
     const tickets = await Promise.all(page.keys.map(async ({name,metadata}) => {
       const id = name.slice("private-ticket:".length);
       if (!ID.test(id)) return null;
-      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)));
-      const marker = Array.from(hash, b => b.toString(16).padStart(2,"0")).join("");
-      const build = metadata?.blocktok;
-      return {marker,version:typeof build==="string"&&/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(build)?build:null};
+      const marker=await ticketMarker(id);
+      const build=metadata?.blocktok;
+      return {marker,version:preciseVersion(build)?build:null};
     }));
     const rows=tickets.filter(Boolean);
     return json({ids:rows.map(x=>x.marker),versions:Object.fromEntries(rows.filter(x=>x.version).map(x=>[x.marker,x.version])),

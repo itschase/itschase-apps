@@ -74,3 +74,34 @@ test("private tickets only expose receipt references, never reports or old uploa
   assert.deepEqual(publicQueue.versions,{[publicQueue.ids[0]]:"1.2.1"});
   assert.equal(JSON.stringify(publicQueue).includes(id),false);
 });
+
+test("Cloudflare creates the issue after durable enqueue without posting the report", async t=>{
+  const effects=[], promises=[];
+  const env={ISSUE_QUEUE_KEY:"queue-key",GITHUB_ISSUE_CREATE_TOKEN:"synthetic-token",
+    REPORT_LIMIT:{limit:async ({key})=>{effects.push(key.startsWith("report:")?"intake":"create-limit");return {success:true};}},
+    REPORTS:{put:async key=>{effects.push(key.startsWith("report:")?"store":key.startsWith("direct-ticket:")?"direct-record":"queue");}}};
+  const ctx={waitUntil:p=>promises.push(p)};
+  t.mock.method(globalThis,"fetch",async (url,opts)=>{
+    assert.deepEqual(effects,["intake","store","direct-record","create-limit"]);
+    assert.equal(url,"https://api.github.com/repos/itschase/BlockTok/issues");
+    assert.equal(opts.redirect,"error");
+    const issue=JSON.parse(opts.body);
+    assert.match(issue.title,/^BlockTok 1\.2\.1 diagnostic \([a-f0-9]{12}\)$/);
+    assert.deepEqual([issue.assignees,issue.labels,issue.type,issue.status],[["itschase"],["bug"],"Bug","Todo"]);
+    assert.ok(!issue.body.includes("/inbox")&&!issue.body.includes("48.1.0")&&!issue.body.includes("observed"));
+    effects.push("create");
+    return Response.json({number:1},{status:201});
+  });
+  const post=()=>worker.fetch(new Request("https://example.test/api/blocktok/v1/reports",{
+    method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({schema:2,blocktok:"1.2.1",tiktok:"48.1.0",ios:"27.2",events:[[1,"miss","observed",0,[]]]})
+  }),env,ctx);
+  assert.equal((await post()).status,201);
+  await Promise.all(promises);
+  assert.deepEqual(effects,["intake","store","direct-record","create-limit","create","direct-record"]);
+  env.GITHUB_ISSUE_CREATE_TOKEN="";
+  effects.length=0;
+  assert.equal((await post()).status,201);
+  await Promise.all(promises);
+  assert.deepEqual(effects,["intake","store","queue"]);
+});
