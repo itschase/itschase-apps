@@ -101,9 +101,33 @@ async function receive(request, env, ctx) {
   });
   // Non-blocking: a filing-queue failure must not cause a duplicate report upload.
   if ((env.ISSUE_QUEUE_KEY || env.PRIVATE_TICKET_KEY) && ctx)
-    ctx.waitUntil(env.REPORTS.put("private-ticket:" + id, id, {expirationTtl: RETENTION,metadata:{blocktok:report.blocktok}}).catch(
+    ctx.waitUntil(enqueueDiagnostic(env,id,report.blocktok).catch(
       () => console.error("Could not enqueue a private diagnostic ticket.")));
   return json({ id }, 201);
+}
+
+async function enqueueDiagnostic(env,id,version) {
+  await env.REPORTS.put("private-ticket:" + id, id, {expirationTtl:RETENTION,metadata:{blocktok:version}});
+  if (!env.GITHUB_ISSUE_DISPATCH_TOKEN) return;
+  try {
+    // Enqueue first. No report body, receipt or device data leaves on this request.
+    const limited = await env.REPORT_LIMIT.limit({key:"blocktok-dispatch:global"});
+    if (!limited.success) return;
+    const response = await fetch("https://api.github.com/repos/itschase/BlockTok/actions/workflows/diagnostic-issues.yml/dispatches",{
+      method:"POST",redirect:"error",signal:AbortSignal.timeout(8000),
+      headers:{
+        Accept:"application/vnd.github+json",
+        "Content-Type":"application/json",
+        "X-GitHub-Api-Version":"2026-03-10",
+        "User-Agent":"BlockTok-Diagnostic-Dispatch",
+        Authorization:"Bearer "+env.GITHUB_ISSUE_DISPATCH_TOKEN
+      },
+      body:JSON.stringify({ref:"main"})
+    });
+    if (!response.ok) console.warn("BlockTok diagnostic dispatch did not succeed; scheduled filing remains enabled.");
+  } catch {
+    console.warn("BlockTok diagnostic dispatch could not be confirmed; scheduled filing remains enabled.");
+  }
 }
 
 async function privateTicketQueue(request, env, url, publicQueue = false) {

@@ -74,3 +74,31 @@ test("private tickets only expose receipt references, never reports or old uploa
   assert.deepEqual(publicQueue.versions,{[publicQueue.ids[0]]:"1.2.1"});
   assert.equal(JSON.stringify(publicQueue).includes(id),false);
 });
+
+test("arrival dispatch occurs after durable enqueue, without leaking report details", async t=>{
+  const effects=[], promises=[];
+  const env={ISSUE_QUEUE_KEY:"queue-key",GITHUB_ISSUE_DISPATCH_TOKEN:"synthetic-token",
+    REPORT_LIMIT:{limit:async ({key})=>{effects.push(key.startsWith("report:")?"intake":"dispatch-limit");return {success:true};}},
+    REPORTS:{put:async key=>{effects.push(key.startsWith("report:")?"store":"queue");}}};
+  const ctx={waitUntil:p=>promises.push(p)};
+  t.mock.method(globalThis,"fetch",async (url,opts)=>{
+    assert.deepEqual(effects,["intake","store","queue","dispatch-limit"]);
+    assert.equal(url,"https://api.github.com/repos/itschase/BlockTok/actions/workflows/diagnostic-issues.yml/dispatches");
+    assert.equal(opts.redirect,"error");
+    assert.deepEqual(JSON.parse(opts.body),{ref:"main"});
+    effects.push("dispatch");
+    return new Response(null,{status:204});
+  });
+  const post=()=>worker.fetch(new Request("https://example.test/api/blocktok/v1/reports",{
+    method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({schema:2,blocktok:"1.2.1",tiktok:"48.1.0",ios:"27.2",events:[[1,"miss","observed",0,[]]]})
+  }),env,ctx);
+  assert.equal((await post()).status,201);
+  await Promise.all(promises);
+  assert.ok(effects.includes("dispatch"));
+  env.GITHUB_ISSUE_DISPATCH_TOKEN="";
+  effects.length=0;
+  assert.equal((await post()).status,201);
+  await Promise.all(promises);
+  assert.deepEqual(effects,["intake","store","queue"]);
+});

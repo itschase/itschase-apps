@@ -15,3 +15,13 @@ A separate PRIVATE_TICKET_KEY authenticates the receipt-only queue at
 entries alongside the existing seven-day report. The queue key cannot read the
 review inbox. The private GitHub issue links to the report; it does not retain a
 copy of the report. No reports are backfilled.
+
+## Optional arrival trigger
+
+The existing GitHub schedule remains the fallback. When GITHUB_ISSUE_DISPATCH_TOKEN
+is configured, the Worker also requests diagnostic-issues.yml on main as soon as
+the ticket receipt has been stored. Use a fine-grained GitHub credential restricted
+to itschase/BlockTok with Actions: write, stored as a Cloudflare secret. Do not use
+the reviewer key, public queue key, or a general-purpose account token. The dispatch
+never contains report data. Disabling or expiring the token leaves scheduled filing
+in place.
