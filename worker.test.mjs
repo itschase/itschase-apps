@@ -64,4 +64,12 @@ test("private tickets only expose receipt references, never reports or old uploa
   assert.equal(sent.status,201); const {id}=await sent.json(); await Promise.all(pending);
   assert.deepEqual(await (await call(route,options)).json(),{ids:[id],cursor:null});
   assert.equal((await call("/blocktok/inbox/"+id,options)).status,401);
+  env.ISSUE_QUEUE_KEY="public-queue-secret";
+  const publicRead={headers:{Authorization:"Bearer public-queue-secret"}};
+  assert.equal((await call(route,publicRead)).status,401);
+  assert.equal((await call("/blocktok/inbox/"+id,publicRead)).status,401);
+  const publicQueue=await (await call("/api/blocktok/v1/ticket-queue",publicRead)).json();
+  assert.equal(publicQueue.ids.length,1);
+  assert.match(publicQueue.ids[0],/^[a-f0-9]{64}$/);
+  assert.equal(JSON.stringify(publicQueue).includes(id),false);
 });

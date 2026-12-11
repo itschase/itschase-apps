@@ -100,20 +100,27 @@ async function receive(request, env, ctx) {
     expirationTtl: RETENTION, metadata: { createdAt, blocktok: report.blocktok, events: report.events.length }
   });
   // Non-blocking: a filing-queue failure must not cause a duplicate report upload.
-  if (env.PRIVATE_TICKET_KEY && ctx)
+  if ((env.ISSUE_QUEUE_KEY || env.PRIVATE_TICKET_KEY) && ctx)
     ctx.waitUntil(env.REPORTS.put("private-ticket:" + id, id, {expirationTtl: RETENTION}).catch(
       () => console.error("Could not enqueue a private diagnostic ticket.")));
   return json({ id }, 201);
 }
 
-async function privateTicketQueue(request, env, url) {
+async function privateTicketQueue(request, env, url, publicQueue = false) {
   const header = request.headers.get("Authorization") ?? "";
-  if (!header.startsWith("Bearer ") || !await authorized(header.slice(7), env.PRIVATE_TICKET_KEY))
+  if (!header.startsWith("Bearer ") || !await authorized(header.slice(7), publicQueue ? env.ISSUE_QUEUE_KEY : env.PRIVATE_TICKET_KEY))
     return json({ error: "unauthorized" }, 401);
   const cursor = url.searchParams.get("cursor") || undefined;
   if (cursor && cursor.length > 2048) return json({error:"invalid_cursor"},400);
   const page = await env.REPORTS.list({prefix:"private-ticket:",limit:50,cursor});
   const ids = page.keys.map(({name})=>name.slice("private-ticket:".length)).filter(id=>ID.test(id));
+  if (publicQueue) {
+    const tickets = await Promise.all(ids.map(async (id) => {
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)));
+      return Array.from(hash, b => b.toString(16).padStart(2,"0")).join("");
+    }));
+    return json({ids:tickets,cursor:page.list_complete?null:page.cursor});
+  }
   return json({ids,cursor:page.list_complete?null:page.cursor});
 }
 
@@ -152,6 +159,8 @@ export default {
     const authorization = request.headers.get("Authorization") ?? "";
     try {
       if (pathname === "/" && request.method === "GET") return json({ service: "itschase-apps" });
+      if (pathname === "/api/blocktok/v1/ticket-queue" && request.method === "GET")
+        return await privateTicketQueue(request, env, url, true);
       if (pathname === "/api/blocktok/v1/private-ticket-queue" && request.method === "GET")
         return await privateTicketQueue(request, env, url);
       if (pathname === "/api/blocktok/v1/reports" && request.method === "POST")
