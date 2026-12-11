@@ -1,4 +1,4 @@
-const MAX_BODY = 96 * 1024;
+const MAX_BODY = 144 * 1024;
 const RETENTION = 7 * 86400;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SCOPES = new Set("miss,foryou,search,live,feedback,block,gesture,presentation,interruption,external,shop,drama".split(","));
@@ -22,7 +22,8 @@ const DETAILS = new Set(("For You,Search,LIVE,Drama matched,Shop matched,Drama s
   "Search owner mismatch,LIVE Shop paused after external open,TikTok version unsupported for native detectors," +
   "LIVE action deferred for cover or handoff,LIVE handoff awaiting playback return," +
   "Stack frame: ASJTok,Stack frame: Infinitok,Stack frame: GTok,Stack frame: LoadControl,Stack frame: zxPluginsInject," +
-  "Native LIVE stream cover appeared,Native LIVE stream cover cleared").split(","));
+  "Native LIVE stream cover appeared,Native LIVE stream cover cleared," +
+  "LIVE Shop off,LIVE Shop eligible,LIVE host followed,LIVE follow status unknown,LIVE host not retried").split(","));
 const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
   "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };
@@ -72,16 +73,18 @@ async function readReport(request) {
 }
 
 const version = value => typeof value === "string" && /^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?$/.test(value);
+const runtimeSymbol = /^(?:UI class: [A-Za-z_$][A-Za-z0-9_.$]{0,159}|Native selector: [A-Za-z_][A-Za-z0-9_:]{0,119})(?![\s\S])/;
 
 function validReport(report) {
   if (!report || typeof report !== "object" || Object.keys(report).length !== 5 ||
       (report.schema !== 1 && report.schema !== 2) || !version(report.blocktok) || !version(report.tiktok) || !version(report.ios) ||
-      !Array.isArray(report.events) || !report.events.length || report.events.length > (report.schema === 2 ? 480 : 240)) return false;
+      !Array.isArray(report.events) || !report.events.length || report.events.length > (report.schema === 2 ? 600 : 240)) return false;
   return report.events.every(entry => Array.isArray(entry) && entry.length === (report.schema === 2 ? 5 : 4) &&
     Number.isSafeInteger(entry[0]) && entry[0] >= 0 && entry[0] <= 7 * 86400000 &&
     SCOPES.has(entry[1]) && EVENTS.has(entry[2]) &&
     Number.isSafeInteger(entry[3]) && entry[3] >= 0 && entry[3] <= 100000 &&
-    (report.schema === 1 || (Array.isArray(entry[4]) && entry[4].length <= 14 && entry[4].every(detail => DETAILS.has(detail)))));
+    (report.schema === 1 || (Array.isArray(entry[4]) && entry[4].length <= 20 &&
+      entry[4].every(detail => typeof detail === "string" && (DETAILS.has(detail) || runtimeSymbol.test(detail))))));
 }
 
 async function receive(request, env) {

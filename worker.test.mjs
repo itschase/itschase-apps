@@ -28,7 +28,7 @@ test("public intake validates and rate limits reports while review remains priva
   blocked = false;
   assert.equal((await submit({ ...body, privateText: "synthetic" })).status, 400);
   assert.equal((await submit({ ...body, events: [[100, "live", "@synthetic", 0]] })).status, 400);
-  assert.equal((await submit(" ".repeat(100000))).status, 413);
+  assert.equal((await submit(" ".repeat(150000))).status, 413);
   const created = await submit(body);
   assert.equal(created.status, 201);
   const { id } = await created.json();
@@ -39,7 +39,8 @@ test("public intake validates and rate limits reports while review remains priva
   assert.equal((await (await call("/blocktok/inbox", review)).json()).reports[0].id, id);
   assert.equal((await call("/blocktok/inbox/", { headers: { Authorization: "Basic " + btoa("reviewer:test-review"), Accept: "text/html" } })).status, 200);
   const detailed = { ...body, schema: 2, events: [[100, "external", "observed", 7,
-    ["Other open requested", "Caller frame: bundled module", "Stack frame: GTok"]],
+    ["Other open requested", "Caller frame: bundled module", "Stack frame: GTok", "UI class: TTKController",
+      "Native selector: dislikeAction:"]],
     [200, "external", "visible", 7, ["Native LIVE stream cover cleared"]]] };
   assert.equal((await submit(detailed)).status, 201);
   detailed.events[0][4].push("https://example.invalid/private");
