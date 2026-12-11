@@ -123,7 +123,15 @@ test("an explicitly public report embeds all events in the GitHub issue",async t
     return Response.json({number:14},{status:201});
   });
   const report={schema:2,blocktok:"1.2.1",tiktok:"48.1.0",ios:"27.2.1",
-    events:Array.from({length:600},(_,i)=>[i,"miss","observed",i,["UI class: TestController"+i,"Native selector: exampleSelector:","Shop signal absent"]])};
+    events:[
+      [0,"external","requested",1,["LIVE labels: v1 r1 h1 prior0 b0"]],
+      [1,"block","success",18,[]],
+      [2,"external","requested",2,["LIVE labels: v2 r3 h4 prior1 b18","GBLStreamMediaCoverView"]],
+      [3,"external","success",1,["External open accepted by iOS"]],
+      [4,"external","success",2,["External open accepted by iOS"]],
+      [5,"interruption","window_key",3,["OECTuringPresentView"]],
+      ...Array.from({length:594},(_,i)=>[i+6,"miss","observed",i,["UI class: TestController"+i,"Native selector: exampleSelector:","Shop signal absent"]])
+    ]};
   assert.equal((await send(report,"unknown")).status,400);
   assert.equal(reports.size,0);
   const res=await send(report,"public-github-v1");

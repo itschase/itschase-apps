@@ -128,7 +128,7 @@ async function readReport(request) {
 }
 
 const version = value => typeof value === "string" && /^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?$/.test(value);
-const runtimeSymbol = /^(?:UI class: [A-Za-z_$][A-Za-z0-9_.$]{0,159}|Native selector: [A-Za-z_][A-Za-z0-9_:]{0,119})(?![\s\S])/;
+const runtimeSymbol = /^(?:UI class: [A-Za-z_$][A-Za-z0-9_.$]{0,159}|Native selector: [A-Za-z_][A-Za-z0-9_:]{0,119}|LIVE labels: v\d{1,4} r\d{1,4} h\d{1,4} prior\d{1,4} b\d{1,8})(?![\s\S])/;
 
 function validReport(report) {
   if (!report || typeof report !== "object" || Object.keys(report).length !== 5 ||
