@@ -16,12 +16,11 @@ entries alongside the existing seven-day report. The queue key cannot read the
 review inbox. The private GitHub issue links to the report; it does not retain a
 copy of the report. No reports are backfilled.
 
-## Optional arrival trigger
+## Direct issue creation
 
-The existing GitHub schedule remains the fallback. When GITHUB_ISSUE_DISPATCH_TOKEN
-is configured, the Worker also requests diagnostic-issues.yml on main as soon as
-the ticket receipt has been stored. Use a fine-grained GitHub credential restricted
-to itschase/BlockTok with Actions: write, stored as a Cloudflare secret. Do not use
-the reviewer key, public queue key, or a general-purpose account token. The dispatch
-never contains report data. Disabling or expiring the token leaves scheduled filing
-in place.
+When GITHUB_ISSUE_CREATE_TOKEN is configured, the Worker creates the public ticket
+as soon as it stores the diagnostic receipt, without a GitHub Actions dispatch.
+Use a fine-grained credential restricted to itschase/BlockTok, with Issues: write
+only. Store it as a Cloudflare secret. The ticket contains only an opaque marker,
+BlockTok release number, and triage fields, never the diagnostic or inbox link.
+Do not switch off scheduled filing until direct creation has been verified.
