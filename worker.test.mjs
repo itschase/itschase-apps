@@ -49,11 +49,11 @@ test("public intake validates and rate limits reports while review remains priva
 
 test("private tickets only expose receipt references, never reports or old uploads", async () => {
   const kv = new Map([["report:c103b162-07e4-46fe-ada0-d4f1d733a8ba","previous report"]]);
-  const pending=[];
+  const pending=[], metadata=new Map();
   const ctx={waitUntil:p=>pending.push(p)};
   const env={PRIVATE_TICKET_KEY:"queue-secret",REVIEW_KEY:"review-secret",REPORT_LIMIT:{limit:async()=>({success:true})},
-    REPORTS:{put:async(key,value,options)=>{assert.equal(options.expirationTtl,604800);kv.set(key,value);},
-      list:async({prefix})=>({keys:[...kv.keys()].filter(k=>k.startsWith(prefix)).map(name=>({name})),list_complete:true})}};
+    REPORTS:{put:async(key,value,options)=>{assert.equal(options.expirationTtl,604800);kv.set(key,value);metadata.set(key,options.metadata);},
+      list:async({prefix})=>({keys:[...kv.keys()].filter(k=>k.startsWith(prefix)).map(name=>({name,metadata:metadata.get(name)})),list_complete:true})}};
   const call=(path,options)=>worker.fetch(new Request("https://example.test"+path,options),env,ctx);
   const route="/api/blocktok/v1/private-ticket-queue";
   const options={headers:{Authorization:"Bearer queue-secret"}};
@@ -71,5 +71,6 @@ test("private tickets only expose receipt references, never reports or old uploa
   const publicQueue=await (await call("/api/blocktok/v1/ticket-queue",publicRead)).json();
   assert.equal(publicQueue.ids.length,1);
   assert.match(publicQueue.ids[0],/^[a-f0-9]{64}$/);
+  assert.deepEqual(publicQueue.versions,{[publicQueue.ids[0]]:"1.2.1"});
   assert.equal(JSON.stringify(publicQueue).includes(id),false);
 });

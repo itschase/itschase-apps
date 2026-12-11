@@ -101,7 +101,7 @@ async function receive(request, env, ctx) {
   });
   // Non-blocking: a filing-queue failure must not cause a duplicate report upload.
   if ((env.ISSUE_QUEUE_KEY || env.PRIVATE_TICKET_KEY) && ctx)
-    ctx.waitUntil(env.REPORTS.put("private-ticket:" + id, id, {expirationTtl: RETENTION}).catch(
+    ctx.waitUntil(env.REPORTS.put("private-ticket:" + id, id, {expirationTtl: RETENTION,metadata:{blocktok:report.blocktok}}).catch(
       () => console.error("Could not enqueue a private diagnostic ticket.")));
   return json({ id }, 201);
 }
@@ -115,11 +115,17 @@ async function privateTicketQueue(request, env, url, publicQueue = false) {
   const page = await env.REPORTS.list({prefix:"private-ticket:",limit:50,cursor});
   const ids = page.keys.map(({name})=>name.slice("private-ticket:".length)).filter(id=>ID.test(id));
   if (publicQueue) {
-    const tickets = await Promise.all(ids.map(async (id) => {
+    const tickets = await Promise.all(page.keys.map(async ({name,metadata}) => {
+      const id = name.slice("private-ticket:".length);
+      if (!ID.test(id)) return null;
       const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)));
-      return Array.from(hash, b => b.toString(16).padStart(2,"0")).join("");
+      const marker = Array.from(hash, b => b.toString(16).padStart(2,"0")).join("");
+      const build = metadata?.blocktok;
+      return {marker,version:typeof build==="string"&&/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(build)?build:null};
     }));
-    return json({ids:tickets,cursor:page.list_complete?null:page.cursor});
+    const rows=tickets.filter(Boolean);
+    return json({ids:rows.map(x=>x.marker),versions:Object.fromEntries(rows.filter(x=>x.version).map(x=>[x.marker,x.version])),
+      cursor:page.list_complete?null:page.cursor});
   }
   return json({ids,cursor:page.list_complete?null:page.cursor});
 }
