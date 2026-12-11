@@ -76,21 +76,18 @@ const version = value => typeof value === "string" && /^\d{1,3}\.\d{1,3}(?:\.\d{
 const runtimeSymbol = /^(?:UI class: [A-Za-z_$][A-Za-z0-9_.$]{0,159}|Native selector: [A-Za-z_][A-Za-z0-9_:]{0,119})(?![\s\S])/;
 
 function validReport(report) {
-  if (!report || typeof report !== "object") return false;
-  const publicIssue = report.schema === 3;
-  if (Object.keys(report).length !== (publicIssue ? 6 : 5) ||
-      (report.schema !== 1 && report.schema !== 2 && !publicIssue) ||
-      (publicIssue && (report.publication !== "github_public" || JSON.stringify(report).length > 55000)) || !version(report.blocktok) || !version(report.tiktok) || !version(report.ios) ||
-      !Array.isArray(report.events) || !report.events.length || report.events.length > (report.schema >= 2 ? 600 : 240)) return false;
-  return report.events.every(entry => Array.isArray(entry) && entry.length === (report.schema >= 2 ? 5 : 4) &&
+  if (!report || typeof report !== "object" || Object.keys(report).length !== 5 ||
+      (report.schema !== 1 && report.schema !== 2) || !version(report.blocktok) || !version(report.tiktok) || !version(report.ios) ||
+      !Array.isArray(report.events) || !report.events.length || report.events.length > (report.schema === 2 ? 600 : 240)) return false;
+  return report.events.every(entry => Array.isArray(entry) && entry.length === (report.schema === 2 ? 5 : 4) &&
     Number.isSafeInteger(entry[0]) && entry[0] >= 0 && entry[0] <= 7 * 86400000 &&
     SCOPES.has(entry[1]) && EVENTS.has(entry[2]) &&
     Number.isSafeInteger(entry[3]) && entry[3] >= 0 && entry[3] <= 100000 &&
     (report.schema === 1 || (Array.isArray(entry[4]) && entry[4].length <= 20 &&
-      entry[4].every(detail => typeof detail === "string" && (DETAILS.has(detail) || (!publicIssue && runtimeSymbol.test(detail)))))));
+      entry[4].every(detail => typeof detail === "string" && (DETAILS.has(detail) || runtimeSymbol.test(detail))))));
 }
 
-async function receive(request, env) {
+async function receive(request, env, ctx) {
   if (request.headers.has("Origin")) return json({ error: "native_client_required" }, 403);
   const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
   const { success } = await env.REPORT_LIMIT.limit({ key: "report:" + ip });
@@ -100,32 +97,24 @@ async function receive(request, env) {
   const createdAt = new Date().toISOString();
   const id = crypto.randomUUID();
   await env.REPORTS.put("report:" + id, JSON.stringify({ id, createdAt, report }), {
-    expirationTtl: RETENTION, metadata: { createdAt, blocktok: report.blocktok, events: report.events.length,
-      ...(report.schema === 3 ? { publication: "github_public" } : {}) }
+    expirationTtl: RETENTION, metadata: { createdAt, blocktok: report.blocktok, events: report.events.length }
   });
-  if (report.schema === 3)
-    await env.REPORTS.put("public-issue:" + id, id, { expirationTtl: RETENTION });
+  // Non-blocking: a filing-queue failure must not cause a duplicate report upload.
+  if (env.PRIVATE_TICKET_KEY && ctx)
+    ctx.waitUntil(env.REPORTS.put("private-ticket:" + id, id, {expirationTtl: RETENTION}).catch(
+      () => console.error("Could not enqueue a private diagnostic ticket.")));
   return json({ id }, 201);
 }
 
-async function issueQueue(request, env, url) {
+async function privateTicketQueue(request, env, url) {
   const header = request.headers.get("Authorization") ?? "";
-  if (!header.startsWith("Bearer ") || !await authorized(header.slice(7), env.ISSUE_QUEUE_KEY))
+  if (!header.startsWith("Bearer ") || !await authorized(header.slice(7), env.PRIVATE_TICKET_KEY))
     return json({ error: "unauthorized" }, 401);
-  const id = url.searchParams.get("id");
-  if (id !== null) {
-    if (!ID.test(id)) return json({ error: "not_found" }, 404);
-    const row = await env.REPORTS.get("report:" + id, "json");
-    if (!row || row.id !== id || row.report?.schema !== 3 ||
-        row.report.publication !== "github_public" || !validReport(row.report))
-      return json({ error: "not_found" }, 404);
-    return json({ id, report: row.report });
-  }
   const cursor = url.searchParams.get("cursor") || undefined;
-  if (cursor && cursor.length > 2048) return json({ error: "invalid_cursor" }, 400);
-  const page = await env.REPORTS.list({ prefix: "public-issue:", limit: 50, cursor });
-  const ids = page.keys.map(({name})=>name.slice("public-issue:".length)).filter(id=>ID.test(id));
-  return json({ ids, cursor: page.list_complete ? null : page.cursor });
+  if (cursor && cursor.length > 2048) return json({error:"invalid_cursor"},400);
+  const page = await env.REPORTS.list({prefix:"private-ticket:",limit:50,cursor});
+  const ids = page.keys.map(({name})=>name.slice("private-ticket:".length)).filter(id=>ID.test(id));
+  return json({ids,cursor:page.list_complete?null:page.cursor});
 }
 
 async function inbox(request, env, header, url) {
@@ -157,16 +146,16 @@ async function inbox(request, env, header, url) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const { pathname } = url;
     const authorization = request.headers.get("Authorization") ?? "";
     try {
       if (pathname === "/" && request.method === "GET") return json({ service: "itschase-apps" });
-      if (pathname === "/api/blocktok/v1/public-issue-queue" && request.method === "GET")
-        return await issueQueue(request, env, url);
+      if (pathname === "/api/blocktok/v1/private-ticket-queue" && request.method === "GET")
+        return await privateTicketQueue(request, env, url);
       if (pathname === "/api/blocktok/v1/reports" && request.method === "POST")
-        return await receive(request, env);
+        return await receive(request, env, ctx);
       if ((pathname === "/blocktok/inbox" || pathname.startsWith("/blocktok/inbox/")) && request.method === "GET")
         return await inbox(request, env, authorization, url);
       return json({ error: "not_found" }, 404);

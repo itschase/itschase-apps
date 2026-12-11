@@ -8,11 +8,10 @@ Anyone can submit an opted-in report without credentials. Intake is limited usin
 
 The Worker uses a dedicated KV namespace bound as `REPORTS`, a rate limiter bound as `REPORT_LIMIT` (six requests per 60 seconds per edge IP), and the `REVIEW_KEY` secret. Deploy `worker.mjs` as an ES module with a current compatibility date and enable the Worker’s `workers.dev` route. Run the offline tests with `node --test worker.test.mjs`.
 
-## Public diagnostic issues
+## Private GitHub tickets
 
-Existing reports remain private. Schema 3 is a separate explicit opt-in to public
-GitHub posting. The seven-day storage limit applies to the original and the queue
-entry, not to a published GitHub issue. The action receives only opted-in reports
-through /api/blocktok/v1/public-issue-queue. Bind a dedicated ISSUE_QUEUE_KEY secret
-and use the same secret as BLOCKTOK_ISSUE_QUEUE_KEY in the BlockTok repository.
-Never use REVIEW_KEY for this integration.
+A separate PRIVATE_TICKET_KEY authenticates the receipt-only queue at
+/api/blocktok/v1/private-ticket-queue. When configured, new uploads produce queue
+entries alongside the existing seven-day report. The queue key cannot read the
+review inbox. The private GitHub issue links to the report; it does not retain a
+copy of the report. No reports are backfilled.

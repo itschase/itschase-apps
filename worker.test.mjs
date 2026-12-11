@@ -47,37 +47,21 @@ test("public intake validates and rate limits reports while review remains priva
   assert.equal((await submit(detailed)).status, 400);
 });
 
-test("only explicit public reports are put in the publication queue", async () => {
-  const entries = [];
-  const env = { REPORT_LIMIT: { limit: async () => ({success:true}) }, REPORTS: {
-    put: async (key, value, opts) => entries.push({key, record:key.startsWith("report:") ? JSON.parse(value) : value, ...opts})
-  }};
-  const post = (report)=>worker.fetch(new Request("https://example.test/api/blocktok/v1/reports",{
-    method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(report)
-  }),env);
-  const sample={schema:2,blocktok:"1.2.1",tiktok:"48.1.0",ios:"27.2.1",events:[[21,"miss","observed",0,["Shop signal absent"]]]};
-  assert.equal((await post(sample)).status,201);
-  assert.equal(entries[0].metadata.publication,undefined);
-  assert.equal(entries[0].expirationTtl,604800);
-  assert.equal((await post({...sample,schema:3})).status,400);
-  assert.equal((await post({...sample,publication:"github_public"})).status,400);
-  assert.equal((await post({...sample,schema:3,publication:"github_public",events:[[0,"miss","observed",0,["UI class: synthetic"]]]})).status,400);
-  assert.equal((await post({...sample,schema:3,publication:"github_public"})).status,201);
-  assert.equal(entries[1].metadata.publication,"github_public");
-  assert.equal(entries[1].expirationTtl,604800);
-  assert.equal(entries[2].key,"public-issue:"+entries[1].record.id);
-  assert.equal(entries[2].expirationTtl,604800);
-  env.ISSUE_QUEUE_KEY="synthetic-queue-key";
-  env.REVIEW_KEY="synthetic-review-key";
-  env.REPORTS.list=async ({prefix})=>({keys:entries.filter(x=>x.key.startsWith(prefix)).map(x=>({name:x.key})),list_complete:true});
-  env.REPORTS.get=async key=>entries.find(x=>x.key===key)?.record ?? null;
-  const queue=(token,id)=>worker.fetch(new Request("https://example.test/api/blocktok/v1/public-issue-queue"+(id?"?id="+id:""),
-    {headers:{Authorization:"Bearer "+token}}),env);
-  assert.equal((await queue(env.REVIEW_KEY)).status,401);
-  assert.equal((await queue(env.ISSUE_QUEUE_KEY,entries[0].record.id)).status,404);
-  assert.deepEqual(await (await queue(env.ISSUE_QUEUE_KEY)).json(),{ids:[entries[1].record.id],cursor:null});
-  assert.equal((await (await queue(env.ISSUE_QUEUE_KEY,entries[1].record.id)).json()).report.publication,"github_public");
-  const inbox=await worker.fetch(new Request("https://example.test/blocktok/inbox/"+entries[0].record.id,
-    {headers:{Authorization:"Bearer "+env.ISSUE_QUEUE_KEY}}),env);
-  assert.equal(inbox.status,401);
+test("private tickets only expose receipt references, never reports or old uploads", async () => {
+  const kv = new Map([["report:c103b162-07e4-46fe-ada0-d4f1d733a8ba","previous report"]]);
+  const pending=[];
+  const ctx={waitUntil:p=>pending.push(p)};
+  const env={PRIVATE_TICKET_KEY:"queue-secret",REVIEW_KEY:"review-secret",REPORT_LIMIT:{limit:async()=>({success:true})},
+    REPORTS:{put:async(key,value,options)=>{assert.equal(options.expirationTtl,604800);kv.set(key,value);},
+      list:async({prefix})=>({keys:[...kv.keys()].filter(k=>k.startsWith(prefix)).map(name=>({name})),list_complete:true})}};
+  const call=(path,options)=>worker.fetch(new Request("https://example.test"+path,options),env,ctx);
+  const route="/api/blocktok/v1/private-ticket-queue";
+  const options={headers:{Authorization:"Bearer queue-secret"}};
+  assert.equal((await call(route)).status,401);
+  assert.deepEqual(await (await call(route,options)).json(),{ids:[],cursor:null});
+  const data={schema:2,blocktok:"1.2.1",tiktok:"48.1.0",ios:"27.2.1",events:[[0,"miss","observed",1,[]]]};
+  const sent=await call("/api/blocktok/v1/reports",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+  assert.equal(sent.status,201); const {id}=await sent.json(); await Promise.all(pending);
+  assert.deepEqual(await (await call(route,options)).json(),{ids:[id],cursor:null});
+  assert.equal((await call("/blocktok/inbox/"+id,options)).status,401);
 });
