@@ -1,0 +1,127 @@
+const MAX_BODY = 32 * 1024;
+const RETENTION = 7 * 86400;
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const SCOPES = new Set("miss,foryou,search,live,feedback,block,gesture,presentation,interruption,external,shop,drama".split(","));
+const EVENTS = new Set(("observed,matched,signal_absent,identity_changed,followed,follow_unknown,off,attempted," +
+  "pending,state,eligible,requested,sent,success,failed,timeout,changed,shown,not_verified,background," +
+  "foreground,window_key,window_resigned,verification_window,stream_cover,feedback_selector,native_notification," +
+  "pager_removal,pager_request,ordinary_live,swipe,manual,visible,native_menu").split(","));
+const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };
+
+function json(value, status = 200, extra = {}) {
+  return Response.json(value, { status, headers: { ...HEADERS, ...extra } });
+}
+
+async function authorized(input, secret) {
+  if (!secret || !input || input.length > 96) return false;
+  const encoder = new TextEncoder();
+  const a = await crypto.subtle.digest("SHA-256", encoder.encode(input));
+  const b = await crypto.subtle.digest("SHA-256", encoder.encode(secret));
+  const left = new Uint8Array(a), right = new Uint8Array(b);
+  let mismatch = 0;
+  for (let i = 0; i < left.length; i++) mismatch |= left[i] ^ right[i];
+  return mismatch === 0;
+}
+
+function basic(header) {
+  if (!header.startsWith("Basic ") || header.length > 160) return "";
+  try {
+    const value = atob(header.slice(6));
+    return value.startsWith("reviewer:") ? value.slice(9) : "";
+  } catch { return ""; }
+}
+
+async function readReport(request) {
+  if (request.headers.get("Content-Type")?.split(";")[0].trim() !== "application/json") return [415];
+  if (!request.body || Number(request.headers.get("Content-Length")) > MAX_BODY) return [413];
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0, body = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_BODY) { await reader.cancel(); return [413]; }
+      body += decoder.decode(value, { stream: true });
+    }
+    body += decoder.decode();
+    const report = JSON.parse(body);
+    return validReport(report) ? [200, report] : [400];
+  } catch { return [400]; }
+  finally { reader.releaseLock(); }
+}
+
+const version = value => typeof value === "string" && /^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?$/.test(value);
+
+function validReport(report) {
+  if (!report || typeof report !== "object" || Object.keys(report).length !== 5 ||
+      report.schema !== 1 || !version(report.blocktok) || !version(report.tiktok) || !version(report.ios) ||
+      !Array.isArray(report.events) || !report.events.length || report.events.length > 240) return false;
+  return report.events.every(entry => Array.isArray(entry) && entry.length === 4 &&
+    Number.isSafeInteger(entry[0]) && entry[0] >= 0 && entry[0] <= 7 * 86400000 &&
+    SCOPES.has(entry[1]) && EVENTS.has(entry[2]) &&
+    Number.isSafeInteger(entry[3]) && entry[3] >= 0 && entry[3] <= 100000);
+}
+
+async function receive(request, env, header) {
+  if (!header.startsWith("Bearer ") || !await authorized(header.slice(7), env.REPORT_INVITE))
+    return json({ error: "invalid_invite" }, 401);
+  if (request.headers.has("Origin")) return json({ error: "native_client_required" }, 403);
+  const [status, report] = await readReport(request);
+  if (!report) return json({ error: "invalid_report" }, status);
+  const createdAt = new Date().toISOString();
+  const id = crypto.randomUUID();
+  await env.REPORTS.put("report:" + id, JSON.stringify({ id, createdAt, report }), {
+    expirationTtl: RETENTION, metadata: { createdAt, blocktok: report.blocktok, events: report.events.length }
+  });
+  return json({ id }, 201);
+}
+
+async function inbox(request, env, header, url) {
+  const token = header.startsWith("Bearer ") ? header.slice(7) : basic(header);
+  if (!await authorized(token, env.REVIEW_KEY))
+    return json({ error: "private_inbox" }, 401, { "WWW-Authenticate": 'Basic realm="BlockTok reports", charset="UTF-8"' });
+  const id = url.pathname.slice("/blocktok/inbox/".length);
+  if (id) {
+    if (!ID.test(id)) return json({ error: "not_found" }, 404);
+    const record = await env.REPORTS.get("report:" + id, "json");
+    return record ? json(record) : json({ error: "not_found" }, 404);
+  }
+  const cursor = url.searchParams.get("cursor") || undefined;
+  if (cursor && cursor.length > 2048) return json({ error: "invalid_cursor" }, 400);
+  const page = await env.REPORTS.list({ prefix: "report:", limit: 50, cursor });
+  const reports = page.keys.map(({ name, metadata }) => {
+    const id = name.slice("report:".length);
+    return { id, ...metadata, path: "/blocktok/inbox/" + id };
+  }).sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+  if (header.startsWith("Basic ") && request.headers.get("Accept")?.includes("text/html")) {
+    const rows = reports.filter(report => ID.test(report.id)).map(report =>
+      '<li><a href="' + report.path + '">' + report.id + "</a></li>").join("");
+    const more = page.list_complete ? "" : '<p><a href="?cursor=' + encodeURIComponent(page.cursor) + '">Next page</a></p>';
+    return new Response("<!doctype html><meta charset=utf-8><title>BlockTok report inbox</title>" +
+      "<h1>BlockTok report inbox</h1>" + (rows ? "<ul>" + rows + "</ul>" : "<p>No reports yet.</p>") + more,
+      { headers: { ...HEADERS, "Content-Type": "text/html; charset=utf-8" } });
+  }
+  return json({ reports, cursor: page.list_complete ? null : page.cursor });
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const { pathname } = url;
+    const authorization = request.headers.get("Authorization") ?? "";
+    try {
+      if (pathname === "/" && request.method === "GET") return json({ service: "itschase-apps" });
+      if (pathname === "/api/blocktok/v1/reports" && request.method === "POST")
+        return await receive(request, env, authorization);
+      if ((pathname === "/blocktok/inbox" || pathname.startsWith("/blocktok/inbox/")) && request.method === "GET")
+        return await inbox(request, env, authorization, url);
+      return json({ error: "not_found" }, 404);
+    } catch {
+      return json({ error: "service_unavailable" }, 503);
+    }
+  }
+};
