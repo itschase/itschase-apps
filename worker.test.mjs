@@ -105,3 +105,36 @@ test("Cloudflare creates the issue after durable enqueue without posting the rep
   await Promise.all(promises);
   assert.deepEqual(effects,["intake","store","queue"]);
 });
+
+test("an explicitly public report embeds all events in the GitHub issue",async t=>{
+  const reports=new Map(), posts=[], pending=[];
+  const env={GITHUB_ISSUE_CREATE_TOKEN:"local-test",REPORT_LIMIT:{limit:async()=>({success:true})},
+    REPORTS:{put:async(key,value,options)=>reports.set(key,{value,options})}};
+  const ctx={waitUntil:p=>pending.push(p)};
+  const send=(report,visibility)=>worker.fetch(new Request("https://example.test/api/blocktok/v1/reports",{
+    method:"POST",headers:{"Content-Type":"application/json","BlockTok-Report-Visibility":visibility},body:JSON.stringify(report)
+  }),env,ctx);
+  t.mock.method(globalThis,"fetch",async (url,opts)=>{
+    posts.push({url,body:JSON.parse(opts.body)});
+    return Response.json({number:14},{status:201});
+  });
+  const report={schema:2,blocktok:"1.2.1",tiktok:"48.1.0",ios:"27.2.1",
+    events:Array.from({length:600},(_,i)=>[i,"miss","observed",i,["UI class: TestController"+i,"Native selector: exampleSelector:","Shop signal absent"]])};
+  assert.equal((await send(report,"unknown")).status,400);
+  assert.equal(reports.size,0);
+  const res=await send(report,"public-github-v1");
+  const {id}=await res.json(); await Promise.all(pending);
+  assert.equal(res.status,201);
+  assert.equal(posts.length,2);
+  assert.match(posts[0].body.title,/^BlockTok 1\.2\.1 diagnostic/);
+  assert.match(posts[1].url,/\/issues\/14\/comments$/);
+  const fence=String.fromCharCode(96,96,96);
+  const bodies=posts.map(({body})=>{
+    assert.ok(body.body.length<51_000);
+    assert.ok(!body.body.includes(id));
+    return JSON.parse(body.body.split(fence+"json\n")[1].split("\n"+fence)[0]);
+  });
+  assert.deepEqual({...bodies[0],events:bodies.flatMap(p=>p.events)},report);
+  assert.deepEqual(JSON.parse(reports.get("direct-ticket-log:"+id).value),{issue:14,posted:2,total:2});
+  assert.equal(reports.get("report:"+id).options.expirationTtl,604800);
+});

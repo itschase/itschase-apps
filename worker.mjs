@@ -1,5 +1,7 @@
 const MAX_BODY = 144 * 1024;
 const RETENTION = 7 * 86400;
+const ISSUE_API = "https://api.github.com/repos/itschase/BlockTok/issues";
+const PUBLIC_VISIBILITY = "public-github-v1";
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SCOPES = new Set("miss,foryou,search,live,feedback,block,gesture,presentation,interruption,external,shop,drama".split(","));
 const EVENTS = new Set(("observed,matched,signal_absent,identity_changed,followed,follow_unknown,off,attempted," +
@@ -94,14 +96,18 @@ async function receive(request, env, ctx) {
   if (!success) return json({ error: "try_later" }, 429, { "Retry-After": "60" });
   const [status, report] = await readReport(request);
   if (!report) return json({ error: "invalid_report" }, status);
+  const visibility = request.headers.get("BlockTok-Report-Visibility");
+  if (visibility !== null && visibility !== PUBLIC_VISIBILITY) return json({error:"invalid_report_visibility"},400);
+  const publicLog = visibility === PUBLIC_VISIBILITY;
+  if (publicLog && (!env.GITHUB_ISSUE_CREATE_TOKEN || !ctx)) return json({error:"public_filing_unavailable"},503);
   const createdAt = new Date().toISOString();
   const id = crypto.randomUUID();
-  await env.REPORTS.put("report:" + id, JSON.stringify({ id, createdAt, report }), {
+  await env.REPORTS.put("report:" + id, JSON.stringify({ id, createdAt, report, ...(publicLog ? { publicLog: true } : {}) }), {
     expirationTtl: RETENTION, metadata: { createdAt, blocktok: report.blocktok, events: report.events.length }
   });
   // Non-blocking: a filing-queue failure must not cause a duplicate report upload.
   if ((env.ISSUE_QUEUE_KEY || env.PRIVATE_TICKET_KEY || env.GITHUB_ISSUE_CREATE_TOKEN) && ctx)
-    ctx.waitUntil(enqueueDiagnostic(env,id,report.blocktok).catch(
+    ctx.waitUntil(enqueueDiagnostic(env,id,report.blocktok,publicLog ? report : null).catch(
       () => console.error("Could not enqueue a private diagnostic ticket.")));
   return json({ id }, 201);
 }
@@ -111,7 +117,36 @@ async function ticketMarker(id) {
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(id)));
   return Array.from(hash,b=>b.toString(16).padStart(2,"0")).join("");
 }
-async function enqueueDiagnostic(env,id,version) {
+function diagnosticLogParts(report) {
+  const {events,...versions}=report;
+  const parts=[];
+  let batch=[], length=0;
+  for (const event of events) {
+    const row=JSON.stringify(event);
+    if (length+row.length+2>49_000 && batch.length) {
+      parts.push(batch);
+      batch=[];
+      length=0;
+    }
+    batch.push(event);
+    length+=row.length+2;
+  }
+  if (batch.length) parts.push(batch);
+  const fence=String.fromCharCode(96,96,96);
+  return parts.map((events,i)=>"<details><summary>Full diagnostic log"+
+    (parts.length>1?" (part "+(i+1)+" of "+parts.length+")":"")+
+    "</summary>\n\n"+fence+"json\n"+JSON.stringify({...versions,events})+"\n"+fence+"\n\n</details>");
+}
+function githubPost(env,url,body) {
+  return fetch(url,{
+    method:"POST",redirect:"manual",signal:AbortSignal.timeout(6000),
+    headers:{Accept:"application/vnd.github+json","Content-Type":"application/json",
+      "X-GitHub-Api-Version":"2026-03-10","User-Agent":"BlockTok-Diagnostic-Intake",
+      Authorization:"Bearer "+env.GITHUB_ISSUE_CREATE_TOKEN},
+    body:JSON.stringify(body)
+  });
+}
+async function enqueueDiagnostic(env,id,version,publicReport) {
   const options={expirationTtl:RETENTION,metadata:{blocktok:version}};
   const enqueue=()=>env.REPORTS.put("private-ticket:" + id,id,options);
   if (!env.GITHUB_ISSUE_CREATE_TOKEN) return await enqueue();
@@ -119,28 +154,42 @@ async function enqueueDiagnostic(env,id,version) {
   await env.REPORTS.put("direct-ticket:" + id,id,options);
   try {
     const limited = await env.REPORT_LIMIT.limit({key:"blocktok-issue-create:global"});
-    if (!limited.success) return await enqueue();
+    if (!limited.success) {
+      if (!publicReport) return await enqueue();
+      console.warn("BlockTok public diagnostic issue creation rate limited.");
+      return;
+    }
     const marker=await ticketMarker(id);
-    const response=await fetch("https://api.github.com/repos/itschase/BlockTok/issues",{
-      method:"POST",redirect:"manual",signal:AbortSignal.timeout(8000),
-      headers:{Accept:"application/vnd.github+json","Content-Type":"application/json",
-        "X-GitHub-Api-Version":"2026-03-10","User-Agent":"BlockTok-Diagnostic-Intake",
-        Authorization:"Bearer "+env.GITHUB_ISSUE_CREATE_TOKEN},
-      body:JSON.stringify({
-        title:"BlockTok"+(preciseVersion(version)?" "+version:"")+" diagnostic ("+marker.slice(0,12)+")",
-        body:"<!-- blocktok-diagnostic-ticket:"+marker+" -->\n"+
-          "A BlockTok diagnostic is available for maintainers to review. Its log is not public and is not included in this issue.",
-        assignees:["itschase"],labels:["bug"],type:"Bug",status:"Todo"
-      })
+    const parts=publicReport ? diagnosticLogParts(publicReport) : [];
+    const response=await githubPost(env,ISSUE_API,{
+      title:"BlockTok"+(preciseVersion(version)?" "+version:"")+" diagnostic ("+marker.slice(0,12)+")",
+      body:"<!-- blocktok-diagnostic-ticket:"+marker+" -->\n"+
+        (parts[0] || "A BlockTok diagnostic is available for maintainers to review. Its log is not public and is not included in this issue."),
+      assignees:["itschase"],labels:["bug"],type:"Bug",status:"Todo"
     });
     if (response.status!==201) {
       console.warn("BlockTok issue creation returned HTTP "+response.status+".");
-      if ([400,401,403,404,422,429].includes(response.status)) await enqueue();
+      if (!publicReport && [400,401,403,404,422,429].includes(response.status)) await enqueue();
       return;
     }
     const issue=await response.json();
     if(Number.isSafeInteger(issue.number)&&issue.number>0) {
       await env.REPORTS.put("direct-ticket-result:" + id,String(issue.number),options);
+      if (parts.length > 1) {
+        let posted=1;
+        try {
+          for (let i=1;i<parts.length;i++) {
+            const comment=await githubPost(env,ISSUE_API+"/"+issue.number+"/comments",{
+              body:"<!-- blocktok-diagnostic-log:"+marker+":"+(i+1)+" -->\n"+parts[i]
+            });
+            if (comment.status!==201) break;
+            posted++;
+          }
+        } finally {
+          await env.REPORTS.put("direct-ticket-log:"+id,JSON.stringify({issue:issue.number,posted,total:parts.length}),options);
+          if (posted!==parts.length) console.warn("BlockTok diagnostic issue #"+issue.number+" has incomplete log delivery.");
+        }
+      }
       console.log("Created BlockTok diagnostic issue #"+issue.number+".");
     }
     else console.warn("BlockTok issue creation returned no verified issue number.");

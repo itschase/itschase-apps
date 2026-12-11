@@ -21,6 +21,11 @@ copy of the report. No reports are backfilled.
 When GITHUB_ISSUE_CREATE_TOKEN is configured, the Worker creates the public ticket
 as soon as it stores the diagnostic receipt, without a GitHub Actions dispatch.
 Use a fine-grained credential restricted to itschase/BlockTok, with Issues: write
-only. Store it as a Cloudflare secret. The ticket contains only an opaque marker,
+only. Store it as a Cloudflare secret. By default the ticket contains only an opaque marker,
 BlockTok release number, and triage fields, never the diagnostic or inbox link.
 Do not switch off scheduled filing until direct creation has been verified.
+Clients that disclose public GitHub publication before the user sends may set
+`BlockTok-Report-Visibility: public-github-v1`. The Worker embeds the validated
+report in the issue body, with numbered issue comments for longer reports.
+The original upload still expires after seven days; the GitHub copy does not.
+Existing clients omit this header and their report is not published.
