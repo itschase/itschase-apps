@@ -124,7 +124,7 @@ test("an explicitly public report embeds all events in the GitHub issue",async t
   });
   const report={schema:2,blocktok:"1.2.1",tiktok:"48.1.0",ios:"27.2.1",
     events:[
-      [0,"external","requested",1,["LIVE labels: v1 r1 h1 prior0 b0"]],
+      [0,"external","requested",1,["LIVE labels: v1 r1 h1 prior0 b0","App image UUID: 11111111-1111-1111-1111-111111111111","App call site: f2 +0x1234"]],
       [1,"block","success",18,[]],
       [2,"external","requested",2,["LIVE labels: v2 r3 h4 prior1 b18","GBLStreamMediaCoverView"]],
       [3,"external","success",1,["External open accepted by iOS"]],
