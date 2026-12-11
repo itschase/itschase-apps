@@ -32,6 +32,28 @@ function json(value, status = 200, extra = {}) {
   return Response.json(value, { status, headers: { ...HEADERS, ...extra } });
 }
 
+// Release metadata only. Never return executable code or an installation command.
+function previewUpdate(env) {
+  const raw = env.BLOCKTOK_PREVIEW;
+  if (!raw) return json({ preview: null });
+  if (typeof raw !== "string" || raw.length > 512) return json({error:"preview_unavailable"},503);
+  let spec;
+  try { spec = JSON.parse(raw); } catch { return json({error:"preview_unavailable"},503); }
+  if (!spec || typeof spec !== "object" || !Object.hasOwn(spec,"version") ||
+      typeof spec.version !== "string" || !/^1\.(?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7})$/.test(spec.version) ||
+      !Number.isSafeInteger(spec.build) || spec.build < 1 || spec.build > 99999999 ||
+      !Number.isSafeInteger(spec.binarySize) || spec.binarySize < 1 || spec.binarySize > 8*1024*1024 ||
+      !Number.isSafeInteger(spec.checksumSize) || spec.checksumSize < 1 || spec.checksumSize > 256 ||
+      typeof spec.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(spec.sha256))
+    return json({error:"preview_unavailable"},503);
+  const tag = 'v'+spec.version+'-preview.'+spec.build;
+  const root = "https://github.com/itschase/BlockTok/releases";
+  const assets = [["BlockTok.dylib",spec.binarySize],["SHA256.txt",spec.checksumSize]].map(([name,size]) =>
+    ({ name, size, state:"uploaded", browser_download_url:root+"/download/"+tag+"/"+name }));
+  return json({preview:{ draft:false, prerelease:true, tag_name:tag, html_url:root+"/tag/"+tag,
+    preview_build:spec.build, sha256:spec.sha256, assets }});
+}
+
 async function authorized(input, secret) {
   if (!secret || !input || input.length > 96) return false;
   const encoder = new TextEncoder();
@@ -137,6 +159,7 @@ export default {
     const authorization = request.headers.get("Authorization") ?? "";
     try {
       if (pathname === "/" && request.method === "GET") return json({ service: "itschase-apps" });
+      if (pathname === "/api/blocktok/v1/update/preview" && request.method === "GET") return previewUpdate(env);
       if (pathname === "/api/blocktok/v1/reports" && request.method === "POST")
         return await receive(request, env);
       if ((pathname === "/blocktok/inbox" || pathname.startsWith("/blocktok/inbox/")) && request.method === "GET")

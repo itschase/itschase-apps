@@ -46,3 +46,21 @@ test("public intake validates and rate limits reports while review remains priva
   detailed.events[0][4].push("https://example.invalid/private");
   assert.equal((await submit(detailed)).status, 400);
 });
+
+test("preview update is empty until configured and pins exact GitHub payloads", async () => {
+  const url = "https://example.test/api/blocktok/v1/update/preview";
+  const call = (env,method="GET")=>worker.fetch(new Request(url,{method}),env);
+  assert.deepEqual(await (await call({})).json(), {preview:null});
+  const spec={version:"1.2.1",build:23,binarySize:512000,checksumSize:80,sha256:"a".repeat(64),url:"https://other.test/payload"};
+  const binding=(x)=>({BLOCKTOK_PREVIEW:JSON.stringify(x)});
+  const ok=await call(binding(spec));
+  assert.equal(ok.headers.get("Cache-Control"),"no-store");
+  const {preview}=await ok.json();
+  assert.equal(preview.tag_name,"v1.2.1-preview.23");
+  assert.equal(preview.sha256,spec.sha256);
+  assert.equal(preview.assets[0].browser_download_url,
+    "https://github.com/itschase/BlockTok/releases/download/v1.2.1-preview.23/BlockTok.dylib");
+  for (const bad of [null,{...spec,build:0},{...spec,version:"1.02.1"},{...spec,sha256:"invalid"},{...spec,binarySize:9000000}])
+    assert.equal((await call(binding(bad))).status,503);
+  assert.equal((await call(binding(spec),"POST")).status,404);
+});
