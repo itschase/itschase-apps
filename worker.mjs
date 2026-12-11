@@ -17,7 +17,10 @@ const DETAILS = new Set(("For You,Search,LIVE,Drama matched,Shop matched,Drama s
   "postDislikeNotificationWithAweme,dislikeAweme,dislikeAction,didDeleteIndexPath,Observed item changed," +
   "Application will resign active,Application will enter foreground,Window became key,Window resigned key," +
   "Automatic block candidate,Manual block requested,Room commerce data,Standard room check,Extended room check," +
-  "OECTuringNavigationController,TTKECFeedCustomAnchorView,TTKECAnchorLabel,Manual LIVE already confirmed,Playback window lacks focus").split(","));
+  "OECTuringNavigationController,TTKECFeedCustomAnchorView,TTKECAnchorLabel,Manual LIVE already confirmed,Playback window lacks focus," +
+  "Caller frame: app executable,Caller frame: bundled module,Caller frame: outside app bundle,Caller frame: unverified," +
+  "Search owner mismatch,LIVE Shop paused after external open,TikTok version unsupported for native detectors," +
+  "LIVE action deferred for cover or handoff").split(","));
 const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
   "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };

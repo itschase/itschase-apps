@@ -39,7 +39,7 @@ test("public intake validates and rate limits reports while review remains priva
   assert.equal((await (await call("/blocktok/inbox", review)).json()).reports[0].id, id);
   assert.equal((await call("/blocktok/inbox/", { headers: { Authorization: "Basic " + btoa("reviewer:test-review"), Accept: "text/html" } })).status, 200);
   const detailed = { ...body, schema: 2, events: [[100, "external", "observed", 0,
-    ["Other open requested", "OECTuringNavigationController"]]] };
+    ["Other open requested", "Caller frame: bundled module", "OECTuringNavigationController"]]] };
   assert.equal((await submit(detailed)).status, 201);
   detailed.events[0][4].push("https://example.invalid/private");
   assert.equal((await submit(detailed)).status, 400);
