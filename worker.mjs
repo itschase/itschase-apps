@@ -3,7 +3,7 @@ const RETENTION = 7 * 86400;
 const ISSUE_API = "https://api.github.com/repos/itschase/BlockTok/issues";
 const PUBLIC_VISIBILITY = "public-github-v1";
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const SCOPES = new Set("miss,foryou,search,live,feedback,block,gesture,presentation,interruption,external,shop,drama".split(","));
+const SCOPES = new Set("miss,foryou,search,live,feedback,block,gesture,presentation,interruption,external,shop,drama,network".split(","));
 const EVENTS = new Set(("observed,matched,signal_absent,identity_changed,followed,follow_unknown,off,attempted," +
   "pending,state,eligible,requested,sent,success,failed,timeout,changed,shown,not_verified,background," +
   "foreground,window_key,window_resigned,verification_window,stream_cover,feedback_selector,native_notification," +
@@ -26,6 +26,59 @@ const DETAILS = new Set(("For You,Search,LIVE,Drama matched,Shop matched,Drama s
   "Stack frame: ASJTok,Stack frame: Infinitok,Stack frame: GTok,Stack frame: LoadControl,Stack frame: zxPluginsInject," +
   "Native LIVE stream cover appeared,Native LIVE stream cover cleared," +
   "LIVE Shop off,LIVE Shop eligible,LIVE host followed,LIVE follow status unknown,LIVE host not retried").split(","));
+for (const detail of [
+  "Playback not visible",
+  "Playback window not key",
+  "Playback not centered",
+  "Playback moving",
+  "Popup visible",
+  "Auto-block disabled",
+  "Unsupported TikTok build",
+  "Another native action pending",
+  "Block cooldown",
+  "Target no longer matches",
+  "Target already attempted",
+  "Native evidence missing",
+  "Follow status unavailable",
+  "Creator protected",
+  "Block send accepted by bridge",
+  "Block bridge unavailable",
+  "Block bridge threw or changed",
+  "Native reply missing status",
+  "Native reply refused",
+  "Native reply transport error",
+  "Native reply arrived late",
+  "Native reply confirmed",
+  "Reply timed out",
+  "Pager advanced before reply",
+  "Pager stayed on original item",
+  "Pager reached next item",
+  "Popup dismissal requested",
+  "Popup no longer visible",
+  "Popup still visible",
+  "Native control handled",
+  "Native control not handled",
+  "External open accepted by iOS",
+  "External open declined by iOS",
+  "Shop anchor bound",
+  "Shop anchor owner mismatch",
+  "Shop proof not first-party",
+  "Shop paid or unknown ad status",
+  "Short Drama session limit",
+  "Update metadata request",
+  "Update asset request",
+  "Diagnostic upload request",
+  "HTTPS redirect followed",
+  "HTTPS redirect blocked",
+  "Network response body capped",
+  "DNS phase observed",
+  "TLS phase observed",
+  "HTTP 2xx response",
+  "HTTP 3xx response",
+  "HTTP 4xx response",
+  "HTTP 5xx response",
+  "No HTTP response"
+]) DETAILS.add(detail);
 const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
   "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };
