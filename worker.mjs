@@ -122,7 +122,7 @@ async function enqueueDiagnostic(env,id,version) {
     if (!limited.success) return await enqueue();
     const marker=await ticketMarker(id);
     const response=await fetch("https://api.github.com/repos/itschase/BlockTok/issues",{
-      method:"POST",redirect:"error",signal:AbortSignal.timeout(8000),
+      method:"POST",redirect:"manual",signal:AbortSignal.timeout(8000),
       headers:{Accept:"application/vnd.github+json","Content-Type":"application/json",
         "X-GitHub-Api-Version":"2026-03-10","User-Agent":"BlockTok-Diagnostic-Intake",
         Authorization:"Bearer "+env.GITHUB_ISSUE_CREATE_TOKEN},
@@ -134,13 +134,13 @@ async function enqueueDiagnostic(env,id,version) {
       })
     });
     if (response.status!==201) {
-      console.warn("BlockTok issue creation did not succeed.");
+      console.warn("BlockTok issue creation returned HTTP "+response.status+".");
       if ([400,401,403,404,422,429].includes(response.status)) await enqueue();
       return;
     }
     const issue=await response.json();
     if(Number.isSafeInteger(issue.number)&&issue.number>0) {
-      await env.REPORTS.put("direct-ticket:" + id,String(issue.number),options);
+      await env.REPORTS.put("direct-ticket-result:" + id,String(issue.number),options);
       console.log("Created BlockTok diagnostic issue #"+issue.number+".");
     }
     else console.warn("BlockTok issue creation returned no verified issue number.");
