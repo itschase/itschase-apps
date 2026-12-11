@@ -2,10 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "./worker.mjs";
 
-test("only the invite can submit, and only a distinct review key can read", async () => {
+test("public intake validates and rate limits reports while review remains private", async () => {
   const records = new Map();
+  let blocked = false;
   const env = {
-    REPORT_INVITE: "test-invite", REVIEW_KEY: "test-review",
+    REVIEW_KEY: "test-review",
+    REPORT_LIMIT: { limit: async () => ({ success: !blocked }) },
     REPORTS: {
       put: async (key, value, options) => {
         assert.equal(options.expirationTtl, 604800);
@@ -17,14 +19,16 @@ test("only the invite can submit, and only a distinct review key can read", asyn
   };
   const call = (path, options) => worker.fetch(new Request("https://example.test" + path, options), env);
   const body = { schema: 1, blocktok: "1.2.1", tiktok: "48.1.0", ios: "27.2.1", events: [[100, "live", "stream_cover", 0]] };
-  const submit = (value, token = "test-invite") => call("/api/blocktok/v1/reports", {
-    method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+  const submit = (value) => call("/api/blocktok/v1/reports", {
+    method: "POST", headers: { "Content-Type": "application/json" },
     body: typeof value === "string" ? value : JSON.stringify(value)
   });
-  assert.equal((await submit(body, "test-review")).status, 401);
+  blocked = true;
+  assert.equal((await submit(body)).status, 429);
+  blocked = false;
   assert.equal((await submit({ ...body, privateText: "synthetic" })).status, 400);
   assert.equal((await submit({ ...body, events: [[100, "live", "@synthetic", 0]] })).status, 400);
-  assert.equal((await submit(" ".repeat(33000))).status, 413);
+  assert.equal((await submit(" ".repeat(100000))).status, 413);
   const created = await submit(body);
   assert.equal(created.status, 201);
   const { id } = await created.json();
@@ -34,4 +38,9 @@ test("only the invite can submit, and only a distinct review key can read", asyn
   assert.deepEqual((await (await call("/blocktok/inbox/" + id, review)).json()).report, body);
   assert.equal((await (await call("/blocktok/inbox", review)).json()).reports[0].id, id);
   assert.equal((await call("/blocktok/inbox/", { headers: { Authorization: "Basic " + btoa("reviewer:test-review"), Accept: "text/html" } })).status, 200);
+  const detailed = { ...body, schema: 2, events: [[100, "external", "observed", 0,
+    ["Other open requested", "OECTuringNavigationController"]]] };
+  assert.equal((await submit(detailed)).status, 201);
+  detailed.events[0][4].push("https://example.invalid/private");
+  assert.equal((await submit(detailed)).status, 400);
 });

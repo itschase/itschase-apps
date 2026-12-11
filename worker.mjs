@@ -1,4 +1,4 @@
-const MAX_BODY = 32 * 1024;
+const MAX_BODY = 96 * 1024;
 const RETENTION = 7 * 86400;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SCOPES = new Set("miss,foryou,search,live,feedback,block,gesture,presentation,interruption,external,shop,drama".split(","));
@@ -6,6 +6,18 @@ const EVENTS = new Set(("observed,matched,signal_absent,identity_changed,followe
   "pending,state,eligible,requested,sent,success,failed,timeout,changed,shown,not_verified,background," +
   "foreground,window_key,window_resigned,verification_window,stream_cover,feedback_selector,native_notification," +
   "pager_removal,pager_request,ordinary_live,swipe,manual,visible,native_menu").split(","));
+const DETAILS = new Set(("For You,Search,LIVE,Drama matched,Shop matched,Drama signal absent,Shop signal absent," +
+  "Drama eligible,Shop eligible,Drama pending,Shop pending,Drama off,Shop off,Drama blocked by state,Shop blocked by state," +
+  "Following,Not following,Follow unknown,Renderer configured,Renderer presented,Product exposed,Block in flight," +
+  "Playback control hidden,Separate key window,BlockTok presentation,No visible playback,Web open requested," +
+  "Other open requested,Native block response,Controller accepted reply,Native block declined," +
+  "OECTuringPresentView,AWEMaskWindow,GBLStreamMediaCoverView,IESLiveSecurityView,TTKTabBarController," +
+  "IESLiveRoomSlideViewController,UIAlertController,SFSafariViewController,LyraxPlayerView,TTPlayerView," +
+  "GBLPopupContainer,HTSLivePopupContainer,GBLDrawerRoomsCollectionView,TTKSeriesVideoFeedCell,DramaTapToWatchView," +
+  "postDislikeNotificationWithAweme,dislikeAweme,dislikeAction,didDeleteIndexPath,Observed item changed," +
+  "Application will resign active,Application will enter foreground,Window became key,Window resigned key," +
+  "Automatic block candidate,Manual block requested,Room commerce data,Standard room check,Extended room check," +
+  "OECTuringNavigationController,TTKECFeedCustomAnchorView,TTKECAnchorLabel,Manual LIVE already confirmed,Playback window lacks focus").split(","));
 const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
   "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };
@@ -58,18 +70,20 @@ const version = value => typeof value === "string" && /^\d{1,3}\.\d{1,3}(?:\.\d{
 
 function validReport(report) {
   if (!report || typeof report !== "object" || Object.keys(report).length !== 5 ||
-      report.schema !== 1 || !version(report.blocktok) || !version(report.tiktok) || !version(report.ios) ||
-      !Array.isArray(report.events) || !report.events.length || report.events.length > 240) return false;
-  return report.events.every(entry => Array.isArray(entry) && entry.length === 4 &&
+      (report.schema !== 1 && report.schema !== 2) || !version(report.blocktok) || !version(report.tiktok) || !version(report.ios) ||
+      !Array.isArray(report.events) || !report.events.length || report.events.length > (report.schema === 2 ? 480 : 240)) return false;
+  return report.events.every(entry => Array.isArray(entry) && entry.length === (report.schema === 2 ? 5 : 4) &&
     Number.isSafeInteger(entry[0]) && entry[0] >= 0 && entry[0] <= 7 * 86400000 &&
     SCOPES.has(entry[1]) && EVENTS.has(entry[2]) &&
-    Number.isSafeInteger(entry[3]) && entry[3] >= 0 && entry[3] <= 100000);
+    Number.isSafeInteger(entry[3]) && entry[3] >= 0 && entry[3] <= 100000 &&
+    (report.schema === 1 || (Array.isArray(entry[4]) && entry[4].length <= 14 && entry[4].every(detail => DETAILS.has(detail)))));
 }
 
-async function receive(request, env, header) {
-  if (!header.startsWith("Bearer ") || !await authorized(header.slice(7), env.REPORT_INVITE))
-    return json({ error: "invalid_invite" }, 401);
+async function receive(request, env) {
   if (request.headers.has("Origin")) return json({ error: "native_client_required" }, 403);
+  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const { success } = await env.REPORT_LIMIT.limit({ key: "report:" + ip });
+  if (!success) return json({ error: "try_later" }, 429, { "Retry-After": "60" });
   const [status, report] = await readReport(request);
   if (!report) return json({ error: "invalid_report" }, status);
   const createdAt = new Date().toISOString();
@@ -116,7 +130,7 @@ export default {
     try {
       if (pathname === "/" && request.method === "GET") return json({ service: "itschase-apps" });
       if (pathname === "/api/blocktok/v1/reports" && request.method === "POST")
-        return await receive(request, env, authorization);
+        return await receive(request, env);
       if ((pathname === "/blocktok/inbox" || pathname.startsWith("/blocktok/inbox/")) && request.method === "GET")
         return await inbox(request, env, authorization, url);
       return json({ error: "not_found" }, 404);
