@@ -95,9 +95,9 @@ test("explicit Flag restores visible public fields as inert issue text and rejec
   assert.equal(receipt.published,true);
   assert.equal(receipt.rows,1);
   assert.match(receipt.digest,/^[a-f0-9]{64}$/);
-  assert.match(issues[0].body,/handle: &#64;sample\.creator/);
-  assert.match(issues[0].body,/Sample &#38; Sons/);
-  assert.match(issues[0].body,/Try the red lamp &#35;Decor/);
+  assert.match(issues[0].body,/handle: <code>&#64;sample\.creator<\/code>/);
+  assert.match(issues[0].body,/<code>Sample &#38; Sons<\/code>/);
+  assert.match(issues[0].body,/<code>Try the red lamp &#35;Decor<\/code>/);
   assert.match(issues[0].body,/category: not_visible/);
   assert.match(issues[0].body,/Skipped: 2 · Trimmed: 3 · Coalesced: 4/);
   assert.equal((await submit(report())).status,200);
