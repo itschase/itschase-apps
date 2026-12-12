@@ -94,6 +94,31 @@ const PREVIEW_TAG=/^v(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})-previe
 const PREVIEW_ASSETS=[["BlockTok.dylib",8*1024*1024],["SHA256.txt",256]];
 const PREVIEW_METADATA_LIMIT=512*1024;
 const PREVIEW_CACHE_SECONDS=120;
+// Short-lived fallback for the release verified against GitHub and the ARM64 CI artifact.
+// The normal GitHub response takes precedence whenever it has an eligible preview.
+const VERIFIED_PREVIEW_FALLBACK_UNTIL=Date.parse("2026-12-19T04:15:00Z");
+const VERIFIED_PREVIEW_FALLBACK={
+  "draft": false,
+  "prerelease": true,
+  "tag_name": "v1.2.5-preview.12",
+  "html_url": "https://github.com/itschase/BlockTok/releases/tag/v1.2.5-preview.12",
+  "preview_build": 12,
+  "sha256": "ffbbd4b3deefe38a9012bc09dcbf34d295dc550b7e53662472b46d6672d57502",
+  "assets": [
+    {
+      "name": "BlockTok.dylib",
+      "size": 681496,
+      "state": "uploaded",
+      "browser_download_url": "https://github.com/itschase/BlockTok/releases/download/v1.2.5-preview.12/BlockTok.dylib"
+    },
+    {
+      "name": "SHA256.txt",
+      "size": 81,
+      "state": "uploaded",
+      "browser_download_url": "https://github.com/itschase/BlockTok/releases/download/v1.2.5-preview.12/SHA256.txt"
+    }
+  ]
+};
 
 async function readPreviewReleases(response) {
   if(response.status!==200||!response.body||Number(response.headers.get("Content-Length"))>PREVIEW_METADATA_LIMIT)
@@ -162,17 +187,20 @@ async function previewUpdate(request,ctx) {
     if(cached)return json(await cached.json());
   } catch { /* An unavailable edge cache must not break update checks. */ }
 
-  let value;
+  const unavailable=()=>Date.now()<VERIFIED_PREVIEW_FALLBACK_UNTIL?
+    json({preview:VERIFIED_PREVIEW_FALLBACK}):json({error:"preview_unavailable"},503);
+  let response;
   try {
-    const response=await fetch(PREVIEW_RELEASES,{
+    response=await fetch(PREVIEW_RELEASES,{
       method:"GET",redirect:"manual",signal:AbortSignal.timeout(6000),
       headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2026-03-10",
         "User-Agent":"BlockTok-Preview-Release-Feed"}
     });
-    value={preview:verifiedPreview(await readPreviewReleases(response))};
-  } catch {
-    return json({error:"preview_unavailable"},503);
-  }
+  } catch { return unavailable(); }
+  if(response.status===403||response.status===429||response.status>=500)return unavailable();
+  let value;
+  try { value={preview:verifiedPreview(await readPreviewReleases(response))}; }
+  catch { return json({error:"preview_unavailable"},503); }
 
   if(cache&&ctx)ctx.waitUntil(cache.put(key,json(value,200,{"Cache-Control":"public, max-age="+PREVIEW_CACHE_SECONDS})).catch(()=>{}));
   return json(value);
