@@ -6,7 +6,7 @@ Reports contain software versions and ordered tuples of relative time in millise
 
 Anyone can submit an opted-in report without credentials. Intake is limited using the Cloudflare edge IP for abuse prevention, with no IP field in stored reports. The separate review key can read the inbox using HTTP Basic with username `reviewer` or an Authorization bearer header. Store it outside the repository. Use HTTPS. Do not log report payloads or authentication headers.
 
-The Worker uses a dedicated KV namespace bound as `REPORTS`, a rate limiter bound as `REPORT_LIMIT` (six requests per 60 seconds per edge IP), and the `REVIEW_KEY` secret. Deploy `worker.mjs` as an ES module with a current compatibility date and enable the Worker’s `workers.dev` route. Run the offline tests with `node --test worker.test.mjs`.
+The Worker uses a dedicated KV namespace bound as `REPORTS`, a rate limiter bound as `REPORT_LIMIT` (six requests per 60 seconds per edge IP), and the `REVIEW_KEY` secret. Run the offline tests with `node --test worker.test.mjs blocktok-v3.test.mjs`.
 
 ## Private GitHub tickets
 
@@ -41,3 +41,17 @@ Existing clients omit this header and their report is not published.
 `BLOCKTOK_AUTO_LOG_BUILDS` is a plain-text Worker variable containing a comma-separated list of exact `version:preview` pairs. Example: `1.2.72:0` allows only BlockTok 1.2.72 stable. An unset or empty variable disables all automatic session logging. Invalid entries disable the entire list. This permission does not replace the user's separate opt-in.
 
 Automatic session intake (`POST` and `PATCH /api/blocktok/v1/session`) requires the numeric `BlockTok-Preview` header and an allowlisted `blocktok` version in the report. Disabled or legacy builds cannot create or append automatic issue data, but the Worker cannot change how already-installed software collects logs locally. Manual reports and the existing preview feed are unchanged.
+
+## BlockTok schema 3
+
+`POST /api/blocktok/v3/diagnostics` accepts a report up to 144 KiB with at most 600 chronological events. A row carries relative milliseconds, scope, event code, operation, fixed details, visit, and an optional structured record. The report includes counts for skipped, trimmed, and coalesced evidence. Layout samples use bounded class names and fixed roles, regions, and visibility states.
+
+- Explicit Send uses visibility `public-github-v3`, a random `BlockTok-Submission` UUID, and batch number `1`. Only this mode accepts bounded public post evidence from a Flag. Fields can be unavailable or withheld. The client binds them to the visibly flagged item, excludes the signed-in account, and filters private text. The receiver separately enforces the field keys and grammar and encodes punctuation before rendering values as issue text.
+- Automatic diagnostics use visibility `public-session-v3`, `BlockTok-Consent: granted`, and the exact `BlockTok-Preview` policy. The session reuses its submission UUID and sends monotonically increasing `BlockTok-Batch` numbers. Automatic rows never include public post text.
+- A published receipt identifies the issue, batch sequence, exact request SHA-256, and row count. The publisher checks each returned GitHub issue or comment body. It keeps the next part and the last receipt in a SQLite Durable Object per submission. An uncertain write is reconciled against GitHub by comparing the exact rendered body and publication marker. If the write cannot be confirmed, the batch stays unacknowledged. Retry the same batch with the same bytes. Publisher state expires seven days after activity, while published issues retain their usual GitHub lifecycle.
+
+### Deploying the receiver
+
+Use `runtime.mjs` as the Worker entry point and upload `worker.mjs`, `blocktok-delivery.mjs`, and `blocktok-public-fields.mjs` alongside it. Preserve existing bindings, configuration, secrets, and the exact `BLOCKTOK_AUTO_LOG_BUILDS` value. Bind `BLOCKTOK_REPORT_PUBLISHER` to `BlockTokReportPublisher` in the same Worker. Provision that class with SQLite storage when first deploying it. Later versions must keep the binding and its namespace.
+
+`GET /api/blocktok/v3/diagnostics` shows schema and binding readiness without writing a report. Verify that the legacy v1 policy and validation still work before the client release. Use a real flagged Send to verify that its full accepted batch appears in GitHub, then verify a separately opted-in automatic append on an eligible build. An HTTP connection or the readiness response only checks the receiver itself.
