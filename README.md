@@ -33,3 +33,11 @@ Existing clients omit this header and their report is not published.
 ## Preview update feed
 
 `GET /api/blocktok/v1/update/preview` is a public, read-only compatibility route for older previews. It looks for the latest published `vMAJOR.MINOR.PATCH-preview.BUILD` prerelease in the fixed BlockTok GitHub repository and verifies the official release page, the exact two asset URLs, uploaded state, size bounds, and SHA-256 digests. The response matches the existing preview client: `{preview:null}` if GitHub returned a valid list without a preview, or `{preview:{...}}` for a verified candidate. Upstream errors and invalid candidates return 503; only successful responses are edge-cached for two minutes. No diagnostics, storage bindings, or downloads pass through this route.
+
+## Per-build diagnostics and update policy
+
+`GET /api/blocktok/v1/policy?version=1.2.51&preview=2` checks an exact client build. Use preview `0` for the stable channel. The no-store JSON contains `schema` (1), the queried `version` and numeric `preview`, boolean `collectLogs`, and `update`. Update metadata is independently verified for the requested channel; `null` means none was offered or verified. Clients compare the update against their installed build. The query requires no account, device, or session identifiers.
+
+`BLOCKTOK_AUTO_LOG_BUILDS` is a plain-text Worker variable containing a comma-separated list of exact `version:preview` pairs. Example: `1.2.51:2,1.2.52:0`. When the variable is unset, only 1.2.51 Preview 2 is allowed initially. Set it to an empty string to disable all automatic session logging. Invalid entries disable the entire list. This permission does not replace the user's separate opt-in.
+
+Automatic session intake (`POST` and `PATCH /api/blocktok/v1/session`) requires the numeric `BlockTok-Preview` header and an allowlisted `blocktok` version in the report. Disabled or legacy builds cannot create or append automatic issue data, but the Worker cannot change how already-installed software collects logs locally. Manual reports and the existing preview feed are unchanged.
