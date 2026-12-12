@@ -130,10 +130,12 @@ test("an explicitly public report embeds all events in the GitHub issue",async t
       [3,"external","success",1,["External open accepted by iOS"]],
       [4,"external","success",2,["External open accepted by iOS"]],
       [5,"interruption","window_key",3,["OECTuringPresentView"]],
-      ...Array.from({length:594},(_,i)=>[i+6,"miss","observed",i,["UI class: TestController"+i,"Native selector: exampleSelector:","Shop signal absent"]])
+      [6,"external","observed",1,["URL route: x-safari-https","Universal-link-only option: not supplied","No observed synchronous touch dispatch","Platform frame: f4 UIKitCore +0x1234 -[UIWindow sendEvent:]"]],
+      ...Array.from({length:593},(_,i)=>[i+7,"miss","observed",i,["UI class: TestController"+i,"Native selector: exampleSelector:","Shop signal absent"]])
     ]};
   assert.equal((await send(report,"unknown")).status,400);
   assert.equal(reports.size,0);
+  assert.equal((await send({...report,events:[[0,"external","observed",1,["URL route: https://private.invalid/?token=secret"]]]},"public-github-v1")).status,400);
   const res=await send(report,"public-github-v1");
   const {id}=await res.json(); await Promise.all(pending);
   assert.equal(res.status,201);

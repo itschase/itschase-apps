@@ -130,6 +130,7 @@ async function readReport(request) {
 const version = value => typeof value === "string" && /^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?$/.test(value);
 const runtimeSymbol = /^(?:UI class: [A-Za-z_$][A-Za-z0-9_.$]{0,159}|Native selector: [A-Za-z_][A-Za-z0-9_:]{0,119}|LIVE labels: v\d{1,4} r\d{1,4} h\d{1,4} prior\d{1,4} b\d{1,8})(?![\s\S])/;
 const appCallSite = /^(?:App image UUID: (?:[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|unknown)|App call site: (?:f(?:[1-9]|1[0-9]|2[0-3]) \+0x[0-9a-f]{1,16}|unobserved))(?![\s\S])/;
+const handoffOrigin = /^(?:URL route: (?:https?|x-safari-https?|other scheme|unverified)|Universal-link-only option: (?:yes|no|not supplied)|No observed synchronous (?:control|touch) dispatch|Open nested in (?:control dispatch \(touch event\)|control dispatch \(no event supplied\)|completed touch dispatch)|Platform frame: f(?:[1-9]|[1-3][0-9]) [A-Za-z0-9_.-]{1,80} \+0x[0-9a-f]{1,16}(?: (?:[+-]\[[A-Za-z0-9_.$(): +\-]{1,300}\]|[_A-Za-z0-9]+))?)(?![\s\S])/;
 
 function validReport(report) {
   if (!report || typeof report !== "object" || Object.keys(report).length !== 5 ||
@@ -141,7 +142,8 @@ function validReport(report) {
     Number.isSafeInteger(entry[3]) && entry[3] >= 0 && entry[3] <= 100000 &&
     (report.schema === 1 || (Array.isArray(entry[4]) && entry[4].length <= 20 &&
       entry[4].every(detail => typeof detail === "string" && (DETAILS.has(detail) || runtimeSymbol.test(detail) ||
-        (entry[1] === "external" && entry[2] === "requested" && appCallSite.test(detail)))))));
+        (entry[1] === "external" && entry[2] === "requested" && appCallSite.test(detail)) ||
+        ((entry[1] === "external" || entry[1] === "interruption") && handoffOrigin.test(detail)))))));
 }
 
 async function receive(request, env, ctx) {
