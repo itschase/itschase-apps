@@ -32,7 +32,7 @@ Existing clients omit this header and their report is not published.
 
 ## Preview update feed
 
-`GET /api/blocktok/v1/update/preview` is a public, read-only compatibility route for older previews. It looks for the latest published `vMAJOR.MINOR.PATCH-preview.BUILD` prerelease in the fixed BlockTok GitHub repository and verifies the official release page, the exact two asset URLs, uploaded state, size bounds, and SHA-256 digests. The response matches the existing preview client: `{preview:null}` if GitHub returned a valid list without a preview, or `{preview:{...}}` for a verified candidate. Upstream errors and invalid candidates return 503; only successful responses are edge-cached for two minutes. No diagnostics, storage bindings, or downloads pass through this route.
+`GET /api/blocktok/v1/update/preview` is a public, read-only compatibility route for older previews. It looks for the latest published `vMAJOR.MINOR.PATCH-preview.BUILD` prerelease in the fixed BlockTok GitHub repository and verifies the official release page, the exact two asset URLs, uploaded state, size bounds, and SHA-256 digests. The response matches the existing preview client: `{preview:null}` if GitHub returned a valid list without a preview, or `{preview:{...}}` for a verified candidate. Upstream errors and invalid candidates return 503; only successful responses are edge-cached for two minutes. No diagnostics, storage bindings, or downloads pass through this route. Retired preview releases are excluded even if upstream metadata is stale.
 
 ## Per-build diagnostics and update policy
 

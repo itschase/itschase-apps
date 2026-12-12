@@ -111,31 +111,8 @@ const PREVIEW_TAG=/^v(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})-previe
 const PREVIEW_ASSETS=[["BlockTok.dylib",8*1024*1024],["SHA256.txt",256]];
 const PREVIEW_METADATA_LIMIT=512*1024;
 const PREVIEW_CACHE_SECONDS=120;
-// Short-lived fallback for the release verified against GitHub and the ARM64 CI artifact.
-// The normal GitHub response takes precedence whenever it has an eligible preview.
-const VERIFIED_PREVIEW_FALLBACK_UNTIL=Date.parse("2026-12-19T04:15:00Z");
-const VERIFIED_PREVIEW_FALLBACK={
-  "draft": false,
-  "prerelease": true,
-  "tag_name": "v1.2.5-preview.12",
-  "html_url": "https://github.com/itschase/BlockTok/releases/tag/v1.2.5-preview.12",
-  "preview_build": 12,
-  "sha256": "ffbbd4b3deefe38a9012bc09dcbf34d295dc550b7e53662472b46d6672d57502",
-  "assets": [
-    {
-      "name": "BlockTok.dylib",
-      "size": 681496,
-      "state": "uploaded",
-      "browser_download_url": "https://github.com/itschase/BlockTok/releases/download/v1.2.5-preview.12/BlockTok.dylib"
-    },
-    {
-      "name": "SHA256.txt",
-      "size": 81,
-      "state": "uploaded",
-      "browser_download_url": "https://github.com/itschase/BlockTok/releases/download/v1.2.5-preview.12/SHA256.txt"
-    }
-  ]
-};
+// Retired GitHub release assets must not be offered, even from stale upstream metadata.
+const RETIRED_PREVIEW_TAGS=new Set(["v1.2.5-preview.12"]);
 
 async function readPreviewReleases(response) {
   if(response.status!==200||!response.body||Number(response.headers.get("Content-Length"))>PREVIEW_METADATA_LIMIT)
@@ -165,7 +142,7 @@ function verifiedPreview(releases) {
   for(const release of releases) {
     if(!release||typeof release!=="object"||typeof release.draft!=="boolean"||typeof release.prerelease!=="boolean"||
        typeof release.tag_name!=="string")throw new Error("invalid_preview_release");
-    if(release.draft||!release.prerelease)continue;
+    if(release.draft||!release.prerelease||RETIRED_PREVIEW_TAGS.has(release.tag_name))continue;
     const match=PREVIEW_TAG.exec(release.tag_name);
     if(match)candidates.push({release,version:match.slice(1).map(Number)});
   }
@@ -202,14 +179,13 @@ function verifiedReleaseAssets(release,prerelease,previewBuild) {
 async function previewUpdate(request,ctx) {
   // No incoming header, cookie, authorization, or query string is forwarded.
   const cache=globalThis.caches?.default;
-  const key=new Request(new URL(PREVIEW_ROUTE,request.url),{method:"GET"});
+  const key=new Request(new URL(PREVIEW_ROUTE+"/verified-v2",request.url),{method:"GET"});
   try {
     const cached=cache&&await cache.match(key);
     if(cached)return json(await cached.json());
   } catch { /* An unavailable edge cache must not break update checks. */ }
 
-  const unavailable=()=>Date.now()<VERIFIED_PREVIEW_FALLBACK_UNTIL?
-    json({preview:VERIFIED_PREVIEW_FALLBACK}):json({error:"preview_unavailable"},503);
+  const unavailable=()=>json({error:"preview_unavailable"},503);
   let response;
   try {
     response=await fetch(PREVIEW_RELEASES,{

@@ -299,15 +299,14 @@ test("preview feed returns null only for a verified empty candidate set and neve
   }
   response=()=>new Response(" ".repeat(512*1024+1));
   assert.equal((await get()).status,503);
-  const clock=t.mock.method(Date,"now",()=>Date.parse("2026-12-12T04:16:00Z"));
   for(const status of [403,429,502]){
     response=()=>new Response(null,{status});
-    const fallback=await get();
-    assert.equal(fallback.status,200);
-    assert.equal((await fallback.json()).preview.tag_name,"v1.2.5-preview.12");
+    assert.equal((await get()).status,503);
   }
-  clock.mock.mockImplementation(()=>Date.parse("2026-12-20T04:16:00Z"));
-  assert.equal((await get()).status,503);
+  response=()=>Response.json([testPreview("v1.2.5-preview.12")]);
+  assert.deepEqual(await (await get()).json(),{preview:null});
+  response=()=>Response.json([testPreview("v1.2.5-preview.12"),testPreview("v1.2.73-preview.1")]);
+  assert.equal((await (await get()).json()).preview.tag_name,"v1.2.73-preview.1");
 });
 test("preview feed briefly caches only successful edge results",async t=>{
   const original=Object.getOwnPropertyDescriptor(globalThis,"caches"), entries=new Map(), pending=[];
@@ -324,10 +323,8 @@ test("preview feed briefly caches only successful edge results",async t=>{
   let ready=false;
   const get=t.mock.method(globalThis,"fetch",async()=>ready?Response.json([]):new Response(null,{status:429}));
   const call=(suffix="")=>worker.fetch(new Request(previewRoute+suffix),noDiagnosticBindings(),{waitUntil:p=>pending.push(p)});
-  t.mock.method(Date,"now",()=>Date.parse("2026-12-12T04:16:00Z"));
-  const pinned=await call();
-  assert.equal(pinned.status,200);
-  assert.equal((await pinned.json()).preview.preview_build,12);
+  const unavailable=await call();
+  assert.equal(unavailable.status,503);
   assert.equal(entries.size,0);
   ready=true;
   assert.deepEqual(await (await call("?first")).json(),{preview:null});
