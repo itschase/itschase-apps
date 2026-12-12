@@ -87,6 +87,97 @@ function json(value, status = 200, extra = {}) {
   return Response.json(value, { status, headers: { ...HEADERS, ...extra } });
 }
 
+const PREVIEW_ROUTE="/api/blocktok/v1/update/preview";
+const PREVIEW_RELEASES="https://api.github.com/repos/itschase/BlockTok/releases?per_page=10";
+const PREVIEW_RELEASE_ROOT="https://github.com/itschase/BlockTok/releases";
+const PREVIEW_TAG=/^v(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})-preview\.([1-9]\d{0,7})$/;
+const PREVIEW_ASSETS=[["BlockTok.dylib",8*1024*1024],["SHA256.txt",256]];
+const PREVIEW_METADATA_LIMIT=512*1024;
+const PREVIEW_CACHE_SECONDS=120;
+
+async function readPreviewReleases(response) {
+  if(response.status!==200||!response.body||Number(response.headers.get("Content-Length"))>PREVIEW_METADATA_LIMIT)
+    throw new Error("preview_release_metadata_unavailable");
+  const reader=response.body.getReader();
+  const decoder=new TextDecoder("utf-8",{fatal:true});
+  let length=0, text="";
+  try {
+    for(;;) {
+      const {value,done}=await reader.read();
+      if(done)break;
+      length+=value.byteLength;
+      if(length>PREVIEW_METADATA_LIMIT){
+        await reader.cancel();
+        throw new Error("preview_release_metadata_limit");
+      }
+      text+=decoder.decode(value,{stream:true});
+    }
+    return JSON.parse(text+decoder.decode());
+  } finally {reader.releaseLock();}
+}
+
+function verifiedPreview(releases) {
+  if(!Array.isArray(releases)||releases.length>10)
+    throw new Error("invalid_preview_release_list");
+  const candidates=[];
+  for(const release of releases) {
+    if(!release||typeof release!=="object"||typeof release.draft!=="boolean"||typeof release.prerelease!=="boolean"||
+       typeof release.tag_name!=="string")throw new Error("invalid_preview_release");
+    if(release.draft||!release.prerelease)continue;
+    const match=PREVIEW_TAG.exec(release.tag_name);
+    if(match)candidates.push({release,version:match.slice(1).map(Number)});
+  }
+  const compare=(a,b)=> {
+    for(let i=0;i<4;i++)if(a.version[i]!==b.version[i])return b.version[i]-a.version[i];
+    return 0;
+  };
+  if(!candidates.length)return null;
+  candidates.sort(compare);
+  if(candidates.length>1&&compare(candidates[0],candidates[1])===0)
+    throw new Error("duplicate_preview_release");
+
+  const {release,version}=candidates[0];
+  const tag=release.tag_name, page=PREVIEW_RELEASE_ROOT+"/tag/"+tag;
+  if(release.html_url!==page||!Array.isArray(release.assets))throw new Error("invalid_preview_release_urls");
+  let binaryHash;
+  const assets=PREVIEW_ASSETS.map(([name,cap])=>{
+    const matches=release.assets.filter(asset=>asset?.name===name);
+    if(matches.length!==1)throw new Error("incomplete_preview_release");
+    const asset=matches[0], url=PREVIEW_RELEASE_ROOT+"/download/"+tag+"/"+name;
+    const digest=typeof asset.digest==="string"&&/^sha256:([a-f0-9]{64})$/.exec(asset.digest);
+    if(!digest||asset.state!=="uploaded"||asset.browser_download_url!==url||
+       !Number.isSafeInteger(asset.size)||asset.size<1||asset.size>cap)throw new Error("invalid_preview_asset");
+    if(name==="BlockTok.dylib")binaryHash=digest[1];
+    return {name,size:asset.size,state:"uploaded",browser_download_url:url};
+  });
+  return {draft:false,prerelease:true,tag_name:tag,html_url:page,preview_build:version[3],sha256:binaryHash,assets};
+}
+
+async function previewUpdate(request,ctx) {
+  // No incoming header, cookie, authorization, or query string is forwarded.
+  const cache=globalThis.caches?.default;
+  const key=new Request(new URL(PREVIEW_ROUTE,request.url),{method:"GET"});
+  try {
+    const cached=cache&&await cache.match(key);
+    if(cached)return json(await cached.json());
+  } catch { /* An unavailable edge cache must not break update checks. */ }
+
+  let value;
+  try {
+    const response=await fetch(PREVIEW_RELEASES,{
+      method:"GET",redirect:"manual",signal:AbortSignal.timeout(6000),
+      headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2026-03-10",
+        "User-Agent":"BlockTok-Preview-Release-Feed"}
+    });
+    value={preview:verifiedPreview(await readPreviewReleases(response))};
+  } catch {
+    return json({error:"preview_unavailable"},503);
+  }
+
+  if(cache&&ctx)ctx.waitUntil(cache.put(key,json(value,200,{"Cache-Control":"public, max-age="+PREVIEW_CACHE_SECONDS})).catch(()=>{}));
+  return json(value);
+}
+
 async function authorized(input, secret) {
   if (!secret || !input || input.length > 96) return false;
   const encoder = new TextEncoder();
@@ -365,6 +456,7 @@ export default {
     const authorization = request.headers.get("Authorization") ?? "";
     try {
       if (pathname === "/" && request.method === "GET") return json({ service: "itschase-apps" });
+      if (pathname === PREVIEW_ROUTE && request.method === "GET") return await previewUpdate(request,ctx);
       if (pathname === "/api/blocktok/v1/ticket-queue" && request.method === "GET")
         return await privateTicketQueue(request, env, url, true);
       if (pathname === "/api/blocktok/v1/private-ticket-queue" && request.method === "GET")

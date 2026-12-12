@@ -227,3 +227,102 @@ test("session chunks preserve long rows and all fields under the formatted byte 
   const parts=posts.map(({body})=>readVisibleIssueLog(body));
   assert.deepEqual({...parts[0],events:parts.flatMap(part=>part.events)},report);
 });
+
+const testPreview=(tag,versionHash="a".repeat(64))=>{
+  const root="https://github.com/itschase/BlockTok/releases";
+  return {draft:false,prerelease:true,tag_name:tag,html_url:root+"/tag/"+tag,
+    assets:[["BlockTok.dylib",2000,versionHash],["SHA256.txt",81,"b".repeat(64)]].map(([name,size,sha])=>({
+      name,size,state:"uploaded",digest:"sha256:"+sha,browser_download_url:root+"/download/"+tag+"/"+name
+    }))};
+};
+const previewRoute="https://example.test/api/blocktok/v1/update/preview";
+const noDiagnosticBindings=()=>new Proxy({},{
+  get(_object,name){throw new Error("preview unexpectedly accessed "+String(name));}
+});
+test("existing preview clients get only the highest verified preview and its official assets",async t=>{
+  const expected=testPreview("v1.20.5-preview.15","c".repeat(64));
+  const stable={...testPreview("v2.0.0-preview.99"),tag_name:"v2.0.0",prerelease:false};
+  const draft={...testPreview("v9.0.0-preview.19"),draft:true};
+  const spoof={...testPreview("v02.30.9-preview.999")};
+  const lower=[testPreview("v1.20.5-preview.9"),testPreview("v1.9.99-preview.150")];
+  const get=t.mock.method(globalThis,"fetch",async (url,options)=>{
+    assert.equal(url,"https://api.github.com/repos/itschase/BlockTok/releases?per_page=10");
+    assert.equal(options.method,"GET");
+    assert.equal(options.redirect,"manual");
+    assert.ok(!new Headers(options.headers).has("Authorization"));
+    assert.ok(!new Headers(options.headers).has("Cookie"));
+    return Response.json([...lower,stable,expected,spoof,draft]);
+  });
+  const req=new Request(previewRoute+"?distract=123",{headers:{authorization:"Bearer ignored",cookie:"ignored=sensitive"}});
+  const resp=await worker.fetch(req,noDiagnosticBindings(),{});
+  assert.equal(resp.status,200);
+  assert.equal(resp.headers.get("Cache-Control"),"no-store");
+  assert.deepEqual(await resp.json(),{preview:{draft:false,prerelease:true,tag_name:expected.tag_name,
+    html_url:expected.html_url,preview_build:15,sha256:"c".repeat(64),
+    assets:expected.assets.map(({digest,...asset})=>asset)}});
+  assert.equal((await worker.fetch(new Request(previewRoute,{method:"POST"}),noDiagnosticBindings(),{})).status,404);
+  assert.equal(get.mock.callCount(),1);
+});
+test("preview feed returns null only for a verified empty candidate set and never offers malformed downloads",async t=>{
+  let response;
+  t.mock.method(globalThis,"fetch",async()=>response());
+  const get=()=>worker.fetch(new Request(previewRoute),noDiagnosticBindings(),{});
+  const candidates=[{...testPreview("v1.39.0-preview.3"),prerelease:false,tag_name:"v1.39.0"},
+    testPreview("v1.3.1-beta.9")];
+  response=()=>Response.json(candidates);
+  assert.deepEqual(await (await get()).json(),{preview:null});
+  const lower=testPreview("v1.3.2-preview.2");
+  const incomplete=testPreview("v1.3.2-preview.3");
+  const badReleases=[
+    [null],{unexpected:true},
+    [lower,lower],
+    [lower,{...testPreview("v1.3.2-preview.3"),html_url:"https://other.example/releases/tag/v1.3.2-preview.3"}],
+    ...[
+      asset=>({...asset,browser_download_url:asset.browser_download_url.replace("github.com","github.com.evil.test")}),
+      asset=>({...asset,digest:"sha1:123"}),
+      asset=>({...asset,size:9_000_000}),
+      asset=>({...asset,state:"new"})
+    ].map(fn=>{
+      const next=testPreview("v1.3.2-preview.3");
+      return [lower,{...next,assets:[fn(next.assets[0]),next.assets[1]]}];
+    }),
+    [lower,{...incomplete,assets:incomplete.assets.slice(0,1)}],
+    [...Array.from({length:11},()=>lower)]
+  ];
+  for(const releases of badReleases){
+    response=()=>Response.json(releases);
+    assert.deepEqual(await (await get()).json(),{error:"preview_unavailable"});
+  }
+  for(const status of [302,403,404,429,502]){
+    response=()=>new Response("upstream failure",{status});
+    assert.equal((await get()).status,503);
+  }
+  response=()=>new Response(" ".repeat(512*1024+1));
+  assert.equal((await get()).status,503);
+});
+test("preview feed briefly caches only successful edge results",async t=>{
+  const original=Object.getOwnPropertyDescriptor(globalThis,"caches"), entries=new Map(), pending=[];
+  const cache={
+    match:async key=>entries.get(key.url)?.clone(),
+    put:async (key,value)=>{
+      assert.equal(value.status,200);
+      assert.equal(value.headers.get("Cache-Control"),"public, max-age=120");
+      entries.set(key.url,value);
+    }
+  };
+  Object.defineProperty(globalThis,"caches",{configurable:true,value:{default:cache}});
+  t.after(()=>original?Object.defineProperty(globalThis,"caches",original):Reflect.deleteProperty(globalThis,"caches"));
+  let ready=false;
+  const get=t.mock.method(globalThis,"fetch",async()=>ready?Response.json([]):new Response(null,{status:429}));
+  const call=(suffix="")=>worker.fetch(new Request(previewRoute+suffix),noDiagnosticBindings(),{waitUntil:p=>pending.push(p)});
+  assert.equal((await call()).status,503);
+  assert.equal(entries.size,0);
+  ready=true;
+  assert.deepEqual(await (await call("?first")).json(),{preview:null});
+  await Promise.all(pending);
+  ready=false;
+  const cached=await call("?second");
+  assert.equal(cached.headers.get("Cache-Control"),"no-store");
+  assert.deepEqual(await cached.json(),{preview:null});
+  assert.equal(get.mock.callCount(),2);
+});
