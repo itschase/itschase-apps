@@ -147,7 +147,7 @@ test("an explicitly public report embeds all events in the GitHub issue",async t
       [3,"external","success",1,["External open accepted by iOS"]],
       [4,"external","success",2,["External open accepted by iOS"]],
       [5,"interruption","window_key",3,["OECTuringPresentView"]],
-      [6,"external","observed",1,["Same playback window touch end: 120 ms ago","Touch-backed control dispatch: not observed within 5 s","Shop verification route; automatic LIVE actions paused","URL route: x-safari-https","Universal-link-only option: not supplied","No observed synchronous touch dispatch","Platform frame: f4 UIKitCore +0x1234 -[UIWindow sendEvent:]"]],
+      [6,"external","observed",1,["Same playback window touch end: 120 ms ago","Touch-backed control dispatch: not observed within 5 s","TikTok Shop verification redirect observed","URL route: x-safari-https","Universal-link-only option: not supplied","No observed synchronous touch dispatch","Platform frame: f4 UIKitCore +0x1234 -[UIWindow sendEvent:]"]],
       ...Array.from({length:593},(_,i)=>[i+7,"miss","observed",i,["UI class: TestController"+i,"Native selector: exampleSelector:","Shop signal absent"]])
     ]};
   assert.equal((await send(report,"unknown")).status,400);
@@ -184,7 +184,7 @@ test("a session opens one issue and appends only through its capability",async t
     body:JSON.stringify({schema:2,blocktok:"1.2.3",tiktok:"48.1.0",ios:"27.2.1",events})
   }),env,{});
   const opening=[[0,"interruption","observed",0,[]]];
-  const handoff=[[42,"external","observed",1,["URL route: x-safari-https","No observed synchronous touch dispatch"]]];
+  const handoff=[[42,"external","observed",1,["URL route: x-safari-https","No observed synchronous touch dispatch","Same playback window touch end: 120 ms ago","Touch-backed control dispatch: not observed within 5 s","TikTok Shop verification redirect observed"]]];
   assert.equal((await send("POST",token,opening,"")).status,400);
   assert.equal((await send("POST",token,opening,"public-github-v1")).status,400);
   assert.equal((await send("POST","------------------------------------",opening)).status,400);
