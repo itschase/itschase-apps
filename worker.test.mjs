@@ -55,6 +55,18 @@ test("public intake validates and rate limits reports while review remains priva
   assert.deepEqual((await (await call("/blocktok/inbox/" + id, review)).json()).report, body);
   assert.equal((await (await call("/blocktok/inbox", review)).json()).reports[0].id, id);
   assert.equal((await call("/blocktok/inbox/", { headers: { Authorization: "Basic " + btoa("reviewer:test-review"), Accept: "text/html" } })).status, 200);
+  const preview = { ...body, blocktok: "1.2.73", schema: 2, events: [
+    [100, "search", "requested", 41, ["Search next item requested"]],
+    [550, "search", "observed", 41, ["Search expected index centered on different post", "Search playback start unverified"]],
+    [560, "search", "observed", 0, ["Search Flag enabled", "Search Quick Send enabled"]],
+    [850, "feedback", "observed", 21, ["Feedback choice unverified", "Feedback acceptance unconfirmed at timeout"]]
+  ] };
+  const previewReceipt = await submit(preview);
+  assert.equal(previewReceipt.status, 201);
+  const previewId = (await previewReceipt.json()).id;
+  assert.deepEqual((await (await call("/blocktok/inbox/" + previewId, review)).json()).report, preview);
+  preview.events[1][4].push("Search arbitrary caption with @synthetic");
+  assert.equal((await submit(preview)).status, 400);
   const detailed = { ...body, schema: 2, events: [[100, "external", "observed", 7,
     ["Other open requested", "Caller frame: bundled module", "Stack frame: GTok", "UI class: TTKController",
       "Native selector: dislikeAction:"]],

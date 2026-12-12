@@ -1,3 +1,5 @@
+import { hasKeys, validFlag } from "./blocktok-public-fields.mjs";
+
 const MAX_BODY = 144 * 1024;
 const RETENTION = 7 * 86400;
 const ISSUE_API = "https://api.github.com/repos/itschase/BlockTok/issues";
@@ -77,8 +79,45 @@ for (const detail of [
   "HTTP 3xx response",
   "HTTP 4xx response",
   "HTTP 5xx response",
-  "No HTTP response"
+  "No HTTP response",
+  "Feedback LIVE share panel",
+  "Feedback LIVE room action",
+  "Feedback LIVE long press",
+  "Feedback starting LIVE room observed",
+  "Feedback starting LIVE room unverified",
+  "Feedback choice unverified",
+  "Feedback same LIVE room",
+  "Feedback different LIVE room",
+  "Feedback LIVE room unobserved",
+  "Feedback acceptance unconfirmed at timeout",
+  "Search Flag enabled",
+  "Search Flag disabled",
+  "Search Quick Send enabled",
+  "Search Quick Send disabled",
+  "Search diagnostic controls disabled",
+  "Search diagnostic controls detached",
+  "Search diagnostic owner or playback unsettled",
+  "Search Block control unavailable",
+  "Search diagnostic safe area unavailable",
+  "Search diagnostic placement unavailable",
+  "Search diagnostic controls visible",
+  "Search next item requested",
+  "Search settlement unobserved",
+  "Search original post still centered",
+  "Search expected index centered on different post",
+  "Search other index centered on different post",
+  "Search playback start unverified",
+  "Search early settlement sample",
+  "Search late settlement sample"
 ]) DETAILS.add(detail);
+const v3Details = new Set([
+  "Playback evidence unavailable", "Player visible", "Player playing", "Visible item changed",
+  "Shop proof observed", "Drama proof observed", "Room Shop proof observed",
+  "Auction structure observed; proof unavailable", "LIVE feed teaser",
+  "Search Shop unsupported", "Search pager skipped after item or gesture changed",
+  "BlockTok feedback", "Native feedback source", "Not interested", "Feedback choice unverified",
+  "TikTok verification visible"
+]);
 const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
   "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };
@@ -257,7 +296,7 @@ function basic(header) {
   } catch { return ""; }
 }
 
-async function readReport(request) {
+async function readReport(request, publication = "") {
   if (request.headers.get("Content-Type")?.split(";")[0].trim() !== "application/json") return [415];
   if (!request.body || Number(request.headers.get("Content-Length")) > MAX_BODY) return [413];
   const reader = request.body.getReader();
@@ -273,7 +312,8 @@ async function readReport(request) {
     }
     body += decoder.decode();
     const report = JSON.parse(body);
-    return validReport(report) ? [200, report] : [400];
+    return (publication ? validReportV3(report, publication) : validReport(report))
+      ? [200, report, body] : [400];
   } catch { return [400]; }
   finally { reader.releaseLock(); }
 }
@@ -295,6 +335,80 @@ function validReport(report) {
       entry[4].every(detail => typeof detail === "string" && (DETAILS.has(detail) || runtimeSymbol.test(detail) ||
         (entry[1] === "external" && entry[2] === "requested" && appCallSite.test(detail)) ||
         ((entry[1] === "external" || entry[1] === "interruption") && handoffOrigin.test(detail)))))));
+}
+
+const structureSurfaces = new Set(["foryou", "search", "live", "teaser", "presentation"]);
+const coverageCodes = new Set(["baseline", "delta", "truncated", "not_present", "not_inspected", "stale", "container_only"]);
+const structuralRoles = new Set(["surface", "control", "commerce", "auction_candidate", "container", "player", "overlay", "label"]);
+const structuralRegions = new Set(["top", "center", "bottom", "left", "right", "offscreen"]);
+const structuralVisibility = new Set(["visible", "hidden", "unknown"]);
+const className = /^[A-Za-z_$][A-Za-z0-9_.$]{0,95}(?![\s\S])/;
+const measurementCodes = new Set(["renderer", "signal", "evaluated", "skipped", "settled", "playback"]);
+const visitId = value => Number.isInteger(value) && value >= 0 && value <= 1_000_000;
+
+function validStructure(extra) {
+  return hasKeys(extra, "kind", "surface", "coverage", "nodes") && extra.kind === "ui" &&
+    structureSurfaces.has(extra.surface) && coverageCodes.has(extra.coverage) &&
+    Array.isArray(extra.nodes) && extra.nodes.length <= 12 && extra.nodes.every(node =>
+      Array.isArray(node) && node.length === 7 && ["add", "remove", "change"].includes(node[0]) &&
+      typeof node[1] === "string" && className.test(node[1]) &&
+      typeof node[2] === "string" && className.test(node[2]) && structuralRoles.has(node[3]) &&
+      structuralRegions.has(node[4]) && structuralVisibility.has(node[5]) && typeof node[6] === "boolean");
+}
+
+function validReportV3(report, publication) {
+  if (!hasKeys(report, "schema", "blocktok", "tiktok", "ios", "events", "counts") || report.schema !== 3 ||
+      !preciseVersion(report.blocktok) || !version(report.tiktok) || !version(report.ios) ||
+      !hasKeys(report.counts, "skipped", "trimmed", "coalesced") ||
+      !Object.values(report.counts).every(visitId) ||
+      !Array.isArray(report.events) || !report.events.length || report.events.length > 600) return false;
+  let last = 0, flags = 0;
+  const marked = new Set();
+  return report.events.every(row => {
+    if (!Array.isArray(row) || row.length !== 7) return false;
+    const [time, scope, code, operation, details, visit, extra] = row;
+    if (!Number.isSafeInteger(time) || time < last || time > 7 * 86400000 || !visitId(operation) || !visitId(visit) ||
+        !(SCOPES.has(scope) || scope === "structure") || !(EVENTS.has(code) || measurementCodes.has(code)) ||
+        !Array.isArray(details) || details.length > 20 || !details.every(detail => typeof detail === "string" &&
+          (DETAILS.has(detail) || v3Details.has(detail) || runtimeSymbol.test(detail) ||
+           (scope === "external" && code === "requested" && appCallSite.test(detail)) ||
+           (["external", "interruption"].includes(scope) && handoffOrigin.test(detail))))) return false;
+    last = time;
+    if (scope === "structure") return code === "observed" && extra !== null && validStructure(extra);
+    if (extra === null) return true;
+    if (publication !== "manual" || scope !== "miss" || code !== "observed" || operation === 0 ||
+        marked.has(operation) || ++flags > 16 || !validFlag(extra)) return false;
+    if (Object.values(extra.fields).some(field => field.status === "visible") && visit === 0) return false;
+    marked.add(operation);
+    return true;
+  });
+}
+
+async function publishV3(request, env) {
+  if (request.headers.has("Origin")) return json({ error: "native_client_required" }, 403);
+  const visibility = request.headers.get("BlockTok-Report-Visibility");
+  const session = visibility === "public-session-v3";
+  if (!session && visibility !== "public-github-v3") return json({ error: "invalid_report_visibility" }, 400);
+  const id = request.headers.get("BlockTok-Submission") ?? "";
+  const ordinal = request.headers.get("BlockTok-Batch") ?? "";
+  if (!ID.test(id) || !/^[1-9]\d{0,5}$/.test(ordinal) || (!session && ordinal !== "1"))
+    return json({ error: "invalid_batch" }, 400);
+  const { success } = await env.REPORT_LIMIT.limit({
+    key: (session ? "session:" : "report:") + (request.headers.get("CF-Connecting-IP") ?? "unknown")
+  });
+  if (!success) return json({ error: "try_later" }, 429, { "Retry-After": "60" });
+  const [status, report, body] = await readReport(request, session ? "session" : "manual");
+  if (!report) return json({ error: "invalid_report" }, status);
+  if (session && (request.headers.get("BlockTok-Consent") !== "granted" ||
+      !autoLogAllowed(env, report.blocktok, request.headers.get("BlockTok-Preview") ?? "")))
+    return json({ error: "automatic_logging_disabled" }, 403);
+  if (!env.BLOCKTOK_REPORT_PUBLISHER || !env.GITHUB_ISSUE_CREATE_TOKEN)
+    return json({ error: "filing_unavailable" }, 503);
+  const marker = await ticketMarker([session ? "session" : "manual", report.blocktok, id].join(":"));
+  return await env.BLOCKTOK_REPORT_PUBLISHER.getByName(marker).publish({
+    api: ISSUE_API, marker, sequence: Number(ordinal), digest: await ticketMarker(body), rows: report.events.length,
+    parts: diagnosticLogParts(report), version: report.blocktok, session
+  });
 }
 
 async function receive(request, env, ctx) {
@@ -328,10 +442,14 @@ async function ticketMarker(id) {
 function diagnosticLogParts(report) {
   const {schema,blocktok,tiktok,ios,events}=report;
   const text=value=>String(value).replace(/[&<>]/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;"})[char]);
+  const inert=value=>String(value).replace(/[&<>"'@#]/g,char=>"&#"+char.codePointAt(0)+";");
   const metadata="<p><strong>Schema:</strong> "+schema+" · <strong>BlockTok:</strong> "+text(blocktok)+
     " · <strong>TikTok:</strong> "+text(tiktok)+" · <strong>iOS:</strong> "+text(ios)+"</p>";
+  const counts=report.counts;
+  const budget=counts ? "<p>Skipped: "+counts.skipped+" · Trimmed: "+counts.trimmed+
+    " · Coalesced: "+counts.coalesced+"</p>\n\n" : "";
   const wrap=(rows,label)=>"<details><summary>Full diagnostic log"+label+"</summary>\n\n"+
-    metadata+"\n\n<p>"+rows.join("<br>\n")+"</p>\n\n</details>";
+    metadata+"\n\n"+budget+"<p>"+rows.join("<br>\n")+"</p>\n\n</details>";
 
   // Measure the rendered body, not the input JSON. Reserve space for the issue/comment marker
   // and the longest possible part label; this keeps every GitHub body under 49,000 UTF-8 bytes.
@@ -340,9 +458,20 @@ function diagnosticLogParts(report) {
   const maxRows=49_000-128-byteLength(wrap([]," (part "+events.length+" of "+events.length+")"));
   const parts=[];
   let batch=[], length=0;
-  for (const [time,scope,event,operation,details] of events) {
+  for (const [time,scope,event,operation,details,visit,extra] of events) {
     const evidence=details?.length ? " — "+details.join(" · ") : "";
-    const row=text(time+" ms | "+scope+" | "+event+" | operation "+operation+evidence);
+    let row=text(time+" ms | "+scope+" | "+event+" | operation "+operation+
+      (visit ? " | visit "+visit : "")+evidence);
+    if (extra?.kind === "flag") {
+      row+=" · Flagged "+extra.content;
+      for (const [name,field] of Object.entries(extra.fields))
+        row+=" · "+name+": "+(field.status === "visible" ? inert((name==="handle"?"@":"")+field.value) : field.status);
+    } else if (extra?.kind === "ui") {
+      row+=text(" · "+extra.surface+" "+extra.coverage);
+      for (const [change,node,parent,role,region,visibility,attached] of extra.nodes)
+        row+=text(" · "+change+" "+node+" in "+parent+" ("+role+", "+region+", "+visibility+
+          (attached ? ", attached)" : ", detached)"));
+    }
     const bytes=byteLength(row);
     if (batch.length && length+5+bytes>maxRows) {
       parts.push(batch);
@@ -519,6 +648,9 @@ export default {
     try {
       if (pathname === "/" && request.method === "GET") return json({ service: "itschase-apps" });
       if (pathname === POLICY_ROUTE && request.method === "GET") return await blockTokPolicy(request,env,ctx,url);
+      if (pathname === "/api/blocktok/v3/diagnostics" && request.method === "GET")
+        return json({ schema:3, publication:!!(env.BLOCKTOK_REPORT_PUBLISHER && env.GITHUB_ISSUE_CREATE_TOKEN) });
+      if (pathname === "/api/blocktok/v3/diagnostics" && request.method === "POST") return await publishV3(request,env);
       if (pathname === PREVIEW_ROUTE && request.method === "GET") return await previewUpdate(request,ctx);
       if (pathname === "/api/blocktok/v1/ticket-queue" && request.method === "GET")
         return await privateTicketQueue(request, env, url, true);

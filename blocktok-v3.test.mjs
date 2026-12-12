@@ -1,0 +1,167 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import worker from "./worker.mjs";
+import { BlockTokDelivery } from "./blocktok-delivery.mjs";
+
+const endpoint = "https://example.test/api/blocktok/v3/diagnostics";
+const empty = { status: "not_visible" };
+const flag = {
+  kind: "flag", content: "shop",
+  fields: {
+    handle: { status: "visible", value: "sample.creator" },
+    category: empty, name: { status: "visible", value: "Sample & Sons" },
+    caption: { status: "visible", value: "Try the red lamp #Decor" },
+    product: { status: "visible", value: "Red Table Lamp" }
+  }
+};
+const report = (events = [[21,"miss","observed",4,[],2,flag]]) => ({
+  schema:3, blocktok:"1.2.73", tiktok:"48.1.0", ios:"27.2.1",
+  events, counts:{skipped:2,trimmed:3,coalesced:4}
+});
+
+function installFixture(t) {
+  const issues = [];
+  const comments = [];
+  const state = new Map();
+  let lose, deny, limit, inaccurate;
+  let now = Date.now();
+  t.mock.method(Date,"now",()=>now);
+  t.mock.method(globalThis,"fetch",async (route,init) => {
+    const collection=route.includes("/comments")?comments:issues;
+    if (init.method==="GET") return Response.json(collection);
+    if (deny===collection) {
+      deny=null;
+      return Response.json({}, {status:429, headers:{"Retry-After":"75"}});
+    }
+    const entry={...JSON.parse(init.body),...(collection===issues
+      ? {number:issues.length+10} : {id:comments.length+100})};
+    collection.push(entry);
+    if (lose===collection) {
+      lose=null;
+      throw new Error("synthetic lost response");
+    }
+    if (inaccurate===collection) {
+      inaccurate=null;
+      return Response.json({...entry,body:"synthetic incomplete response"},{status:201});
+    }
+    return Response.json(entry,{status:201});
+  });
+  const env = {
+    BLOCKTOK_AUTO_LOG_BUILDS:"1.2.72:0,1.2.73:0",
+    GITHUB_ISSUE_CREATE_TOKEN:"mock",
+    REPORT_LIMIT:{ limit:async ({key})=>({success:limit!==key}) },
+    BLOCKTOK_REPORT_PUBLISHER:{
+      getByName(marker) {
+        if(!state.has(marker)) state.set(marker,new Map());
+        const storage=state.get(marker);
+        return new BlockTokDelivery({
+          get: async key=>structuredClone(storage.get(key)),
+          put: async (key,value)=>storage.set(key,structuredClone(value)),
+          setAlarm: async time=>assert.ok(time>Date.now())
+        },env);
+      }
+    }
+  };
+  function submit(value, headers={}) {
+    return worker.fetch(new Request(endpoint,{
+      method:"POST", body:JSON.stringify(value),
+      headers:{"Content-Type":"application/json","BlockTok-Submission":"9a203990-ba36-4f39-a83b-a075d3452144",
+        "BlockTok-Batch":"1","BlockTok-Report-Visibility":"public-github-v3",...headers}
+    }),env);
+  }
+  return { issues, comments, submit, lose:which=>{lose=which;}, deny:which=>{deny=which;}, limit:key=>{limit=key;},
+    inaccurate:which=>{inaccurate=which;}, advance:seconds=>{now+=seconds*1000;} };
+}
+
+test("explicit Flag restores visible public fields as inert issue text and rejects private or stale metadata", async t => {
+  const {issues,submit}=installFixture(t);
+  for(const value of ["Hi @somebody","Phone 555-123-3456","my mail is me@example.com",
+    "Password hunter two","Use verification code 42","ghp_LongOpaqueTokenData","Private message hello",
+    "https://example.com","click example.com","<b>text</b>","Join #47\nOther", "abc\u202edef"]){
+    const candidate=structuredClone(flag);
+    candidate.fields.caption.value=value;
+    assert.equal((await submit(report([[21,"miss","observed",4,[],2,candidate]]))).status,400,value);
+  }
+  for(const row of [[21,"miss","observed",4,[],0,flag],[21,"live","observed",4,[],2,flag],
+                    [21,"miss","observed",4,[],2,{...flag,viewer:"synthetic"}]])
+    assert.equal((await submit(report([row]))).status,400);
+  const handleWithNewline=structuredClone(flag);
+  handleWithNewline.fields.handle.value="sample.creator\n";
+  assert.equal((await submit(report([[21,"miss","observed",4,[],2,handleWithNewline]]))).status,400);
+  const good=await submit(report());
+  assert.equal(good.status,201);
+  const receipt=await good.json();
+  assert.equal(receipt.issue,10);
+  assert.equal(receipt.published,true);
+  assert.equal(receipt.rows,1);
+  assert.match(receipt.digest,/^[a-f0-9]{64}$/);
+  assert.match(issues[0].body,/handle: &#64;sample\.creator/);
+  assert.match(issues[0].body,/Sample &#38; Sons/);
+  assert.match(issues[0].body,/Try the red lamp &#35;Decor/);
+  assert.match(issues[0].body,/category: not_visible/);
+  assert.match(issues[0].body,/Skipped: 2 · Trimmed: 3 · Coalesced: 4/);
+  assert.equal((await submit(report())).status,200);
+  assert.equal(issues.length,1);
+  assert.equal((await submit(report([[22,"miss","observed",4,[],2,flag]]))).status,409);
+});
+
+test("session append requires consent and exact build. Lost publication receipts cannot repeat an issue or comment",async t=>{
+  const f=installFixture(t);
+  const headers={"BlockTok-Report-Visibility":"public-session-v3","BlockTok-Preview":"0","BlockTok-Consent":"granted"};
+  const a=report([[21,"search","eligible",5,[],2,null],[32,"block","sent",5,[],2,null]]);
+  const b=report([[53,"search","settled",5,[],2,null],
+    [54,"structure","observed",5,[],2,{kind:"ui",surface:"search",coverage:"container_only",
+      nodes:[["add","MTKView","AWEPlayView","container","center","visible",true]]}]]);
+  assert.equal((await f.submit(a,{...headers,"BlockTok-Consent":"denied"})).status,403);
+  assert.equal((await f.submit(a,{...headers,"BlockTok-Preview":"2"})).status,403);
+  assert.equal((await f.submit(report(),headers)).status,400);
+  assert.equal((await f.submit(b,{...headers,"BlockTok-Batch":"2"})).status,409);
+  f.limit("session:unknown");
+  assert.equal((await f.submit(a,headers)).status,429);
+  f.limit(null);
+  f.lose(f.issues);
+  assert.equal((await f.submit(a,headers)).status,503);
+  f.advance(31);
+  assert.equal((await f.submit(a,headers)).status,201);
+  assert.equal(f.issues.length,1);
+  f.deny(f.comments);
+  const throttled=await f.submit(b,{...headers,"BlockTok-Batch":"2"});
+  assert.equal(throttled.status,429);
+  assert.equal(throttled.headers.get("Retry-After"),"75");
+  assert.equal((await f.submit(b,{...headers,"BlockTok-Batch":"2"})).status,429);
+  assert.equal(f.comments.length,0,"the stored GitHub backoff is enforced on receipt retries");
+  f.advance(76);
+  f.lose(f.comments);
+  assert.equal((await f.submit(b,{...headers,"BlockTok-Batch":"2"})).status,503);
+  f.advance(31);
+  const appended=await f.submit(b,{...headers,"BlockTok-Batch":"2"});
+  assert.equal(appended.status,201);
+  assert.equal((await appended.json()).issue,10);
+  assert.match(f.comments[0].body,/visit 2.*MTKView/s);
+  assert.equal(f.comments.length,1);
+  assert.equal((await f.submit(b,{...headers,"BlockTok-Batch":"2"})).status,200);
+  assert.equal(f.comments.length,1);
+});
+
+test("long v3 reports publish every part in order across a rejected append",async t=>{
+  const f=installFixture(t);
+  const detail="UI class: Class"+("a".repeat(145));
+  const events=Array.from({length:580},(_,i)=>[i,"search","settled",i+1,[detail],1,null]);
+  const logs=report(events);
+  f.deny(f.comments);
+  assert.equal((await f.submit(logs)).status,429);
+  assert.equal(f.issues.length,1);
+  f.advance(76);
+  f.inaccurate(f.comments);
+  assert.equal((await f.submit(logs)).status,503,"a GitHub 201 with the wrong returned body cannot confirm publication");
+  assert.equal(f.comments.length,1);
+  f.advance(31);
+  const success=await f.submit(logs);
+  assert.equal(success.status,201);
+  assert.equal((await success.json()).rows,events.length);
+  const pages=[...f.issues,...f.comments];
+  assert.ok(pages.length>1);
+  assert.ok(pages.every(page=>Buffer.byteLength(page.body)<49000));
+  const times=pages.flatMap(page=>Array.from(page.body.matchAll(/(\d+) ms \| search/g),m=>Number(m[1])));
+  assert.deepEqual(times,events.map(event=>event[0]));
+});
