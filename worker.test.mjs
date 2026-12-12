@@ -162,12 +162,16 @@ test("a session opens one issue and appends only through its capability",async t
     return Response.json({number:42},{status:201});
   });
   const token=crypto.randomUUID();
-  const send=(method,key,events)=>worker.fetch(new Request("https://example.test/api/blocktok/v1/session",{
-    method,headers:{"Content-Type":"application/json","BlockTok-Session":key},
+  const send=(method,key,events,visibility="public-session-v1")=>worker.fetch(new Request("https://example.test/api/blocktok/v1/session",{
+    method,headers:{"Content-Type":"application/json","BlockTok-Session":key,"BlockTok-Report-Visibility":visibility},
     body:JSON.stringify({schema:2,blocktok:"1.2.3",tiktok:"48.1.0",ios:"27.2.1",events})
   }),env,{});
   const opening=[[0,"interruption","observed",0,[]]];
   const handoff=[[42,"external","observed",1,["URL route: x-safari-https","No observed synchronous touch dispatch"]]];
+  assert.equal((await send("POST",token,opening,"")).status,400);
+  assert.equal((await send("POST",token,opening,"public-github-v1")).status,400);
+  assert.equal((await send("POST","------------------------------------",opening)).status,400);
+  assert.equal(posts.length,0);
   assert.equal((await send("PATCH",crypto.randomUUID(),handoff)).status,404);
   assert.equal((await send("POST",token,opening)).status,201);
   assert.equal((await send("POST",token,opening)).status,200);

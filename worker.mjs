@@ -204,8 +204,10 @@ function githubPost(env,url,body) {
   });
 }
 async function sessionReport(request, env) {
+  if(request.headers.get("BlockTok-Report-Visibility")!=="public-session-v1")
+    return json({error:"public_reporting_not_enabled"},400);
   const token=request.headers.get("BlockTok-Session") ?? "";
-  if(request.headers.has("Origin")||!/^[0-9a-f-]{36}$/i.test(token)) return json({error:"invalid_session"},400);
+  if(request.headers.has("Origin")||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(token)) return json({error:"invalid_session"},400);
   if(!env.GITHUB_ISSUE_CREATE_TOKEN) return json({error:"filing_unavailable"},503);
   const {success}=await env.REPORT_LIMIT.limit({key:"session:"+ (request.headers.get("CF-Connecting-IP") ?? "unknown")});
   if(!success) return json({error:"try_later"},429,{"Retry-After":"60"});
