@@ -171,7 +171,7 @@ test("an explicitly public report embeds all events in the GitHub issue",async t
 
 test("a session opens one issue and appends only through its capability",async t=>{
   const storage=new Map(), posts=[];
-  const env={GITHUB_ISSUE_CREATE_TOKEN:"local-test",REPORT_LIMIT:{limit:async()=>({success:true})},
+  const env={BLOCKTOK_AUTO_LOG_BUILDS:"1.2.51:2",GITHUB_ISSUE_CREATE_TOKEN:"local-test",REPORT_LIMIT:{limit:async()=>({success:true})},
     REPORTS:{get:async k=>storage.get(k)??null,put:async(k,v)=>storage.set(k,v),delete:async k=>storage.delete(k)}};
   t.mock.method(globalThis,"fetch",async (url,opts)=>{
     posts.push({url,body:JSON.parse(opts.body)});
@@ -204,7 +204,7 @@ test("a session opens one issue and appends only through its capability",async t
 
 test("session chunks preserve long rows and all fields under the formatted byte limit",async t=>{
   const storage=new Map(), posts=[];
-  const env={GITHUB_ISSUE_CREATE_TOKEN:"local-test",REPORT_LIMIT:{limit:async()=>({success:true})},
+  const env={BLOCKTOK_AUTO_LOG_BUILDS:"1.2.51:2",GITHUB_ISSUE_CREATE_TOKEN:"local-test",REPORT_LIMIT:{limit:async()=>({success:true})},
     REPORTS:{get:async k=>storage.get(k)??null,put:async(k,v)=>storage.set(k,v),delete:async k=>storage.delete(k)}};
   t.mock.method(globalThis,"fetch",async (url,{body})=>{
     posts.push({url,...JSON.parse(body)});
@@ -341,7 +341,8 @@ const policyRoute="https://example.test/api/blocktok/v1/policy";
 test("policy is no-store, exact-version and remains actionable if update lookup fails",async t=>{
   t.mock.method(globalThis,"fetch",async()=>Response.json({}, {status:500}));
   const get=(query,env={})=>worker.fetch(new Request(policyRoute+"?"+query),env,{});
-  const accepted=await get("version=1.2.51&preview=2");
+  const accepted=await get("version=1.2.51&preview=2",{BLOCKTOK_AUTO_LOG_BUILDS:"1.2.51:2"});
+  assert.equal((await (await get("version=1.2.51&preview=2")).json()).collectLogs,false);
   assert.equal(accepted.headers.get("Cache-Control"),"no-store");
   assert.deepEqual({...await accepted.json(),update:null},{schema:1,version:"1.2.51",preview:2,collectLogs:true,update:null});
   for(const query of ["version=1.2.6&preview=0","version=1.2.51&preview=0","version=1.2.51&preview=1"])
@@ -376,7 +377,7 @@ test("policy returns only verified update metadata for its channel",async t=>{
 });
 
 test("sessions reject disabled and legacy builds before durable storage or issue creation",async t=>{
-  const env={GITHUB_ISSUE_CREATE_TOKEN:"synthetic-token",REPORT_LIMIT:{limit:async()=>({success:true})},
+  const env={BLOCKTOK_AUTO_LOG_BUILDS:"1.2.72:0",GITHUB_ISSUE_CREATE_TOKEN:"synthetic-token",REPORT_LIMIT:{limit:async()=>({success:true})},
     get REPORTS(){throw new Error("disabled request must never touch storage");}};
   t.mock.method(globalThis,"fetch",async()=>{throw new Error("disabled request must never open a ticket");});
   const token=crypto.randomUUID();
@@ -387,7 +388,7 @@ test("sessions reject disabled and legacy builds before durable storage or issue
       body:JSON.stringify({schema:1,blocktok:version,tiktok:"48.1.0",ios:"27.2.1",events:[[0,"miss","observed",0]]})
     }),env,{});
   };
-  for(const method of ["POST","PATCH"])for(const [version,preview] of [["1.2.6",null],["1.2.51","1"],["1.2.51","02"],["1.2.51","0"]]){
+  for(const method of ["POST","PATCH"])for(const [version,preview] of [["1.2.6",null],["1.2.51","1"],["1.2.51","02"],["1.2.51","0"],["1.2.51","2"],["1.2.71","0"],["1.2.72","1"]]){
     const response=await send(method,version,preview);
     assert.equal(response.status,403);
     assert.deepEqual(await response.json(),{error:"automatic_logging_disabled"});

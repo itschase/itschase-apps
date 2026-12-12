@@ -93,7 +93,7 @@ const STABLE_RELEASE="https://api.github.com/repos/itschase/BlockTok/releases/la
 const STABLE_TAG=/^v(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
 const POLICY_VERSION=/^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
 const POLICY_PREVIEW=/^(0|[1-9]\d{0,7})$/;
-const DEFAULT_AUTO_LOG_BUILDS="1.2.51:2";
+const DEFAULT_AUTO_LOG_BUILDS="";
 
 function autoLogAllowed(env,version,preview) {
   const config=env.BLOCKTOK_AUTO_LOG_BUILDS??DEFAULT_AUTO_LOG_BUILDS;
