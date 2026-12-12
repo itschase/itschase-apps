@@ -5,11 +5,14 @@
   "type": "module",
   "description": "Shared services for itschase apps including BlockTok diagnostic intake and update policy.",
   "scripts": {
-    "dev": "tsx server.ts",
-    "start": "tsx server.ts",
+    "dev": "tsx server-local.ts",
+    "start": "tsx server-local.ts",
     "build": "vite build && tsc --noEmit",
     "lint": "tsc --noEmit && node --check runtime.mjs worker.mjs blocktok-delivery.mjs blocktok-public-fields.mjs worker.test.mjs blocktok-v3.test.mjs",
-    "test": "node --test worker.test.mjs blocktok-v3.test.mjs && tsx --test tests/app.test.ts"
+    "test": "node --test worker.test.mjs blocktok-v3.test.mjs && tsx --test tests/app.test.ts",
+    "stage:check": "npm run build && wrangler deploy --dry-run -c wrangler.staging.jsonc --outdir .wrangler/stage-bundle",
+    "stage:local": "wrangler dev --local -c wrangler.staging.jsonc",
+    "test:stage-runtime": "node --test tests/cloudflare-stage.test.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.3.4",
@@ -42,5 +45,10 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.4.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261210.1",
+    "wrangler": "4.173.1",
+    "miniflare": "5.20261208.1"
   }
 }

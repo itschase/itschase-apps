@@ -111,9 +111,10 @@ export interface CmsStore {
   getMediaAsset(id: string, includePrivate: boolean): MediaAsset | null;
 }
 
-export function createCmsStore(): CmsStore {
-  const pages = new Map<string, PageDocument>();
-  const media = new Map<string, MediaAsset>();
+export function createCmsStore(
+  pages = new Map<string, PageDocument>(),
+  media = new Map<string, MediaAsset>()
+): CmsStore {
 
   // Production seed: ONLY the almost-empty public homepage.
   // No test pages, no feature grids, no marketing copy, no automatic listings.
@@ -130,7 +131,7 @@ export function createCmsStore(): CmsStore {
     showInNav: false,
     blocks: []
   };
-  pages.set("home", {
+  if (!pages.has("home")) pages.set("home", {
     id: "home",
     isHome: true,
     title: "itschase",
@@ -452,7 +453,7 @@ export function createCmsStore(): CmsStore {
 
     listMediaAssets() {
       return [...media.values()]
-        .map(({ data: _omitted, ...meta }) => meta)
+        .map(({ id, filename, mimeType, size, createdAt, createdBy, published }) => ({ id, filename, mimeType, size, createdAt, createdBy, published }))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     },
 

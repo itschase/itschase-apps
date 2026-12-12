@@ -1,9 +1,6 @@
-import crypto from "node:crypto";
-import path from "node:path";
 import { Readable } from "node:stream";
 import express, { type Request as ExpressRequest, type Response as ExpressResponse } from "express";
 import cookieParser from "cookie-parser";
-import { createServer as createViteServer } from "vite";
 import {
   consumeOAuthState,
   createOAuthState,
@@ -48,15 +45,17 @@ const STATE_COOKIE_OPTIONS = {
 };
 
 export interface AppDependencies {
-  store?: CmsStore;
+  store?: AsyncFacade<CmsStore>;
   bot?: DiscordBotService;
-  bridge?: ReturnType<typeof createWorkerBridgePlaceholder>;
+  bridge?: WorkerBridgeType;
+  auth?: AuthStore;
+  useLocalReceiver?: boolean;
+  blockTokConsoleReadOnly?: boolean;
 }
 
 type WorkerBridgeType = typeof workerBridge;
-function createWorkerBridgePlaceholder(): WorkerBridgeType {
-  return workerBridge;
-}
+type AsyncFacade<T> = { [K in keyof T]: T[K] extends (...a: infer P) => infer R ? (...a: P) => R | Promise<R> : never };
+export type AuthStore = AsyncFacade<{ createOAuthState: typeof createOAuthState; consumeOAuthState: typeof consumeOAuthState; createSession: typeof createSession; deleteSession: typeof deleteSession; getSession: typeof getSession }>;
 
 function toWebRequest(req: ExpressRequest): Request {
   const proto = String(req.headers["x-forwarded-proto"] || "http").split(",")[0].trim();
@@ -103,8 +102,9 @@ async function sendWebResponse(webResponse: Response, res: ExpressResponse) {
   nodeStream.pipe(res);
 }
 
-export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bridge?: WorkerBridgeType } = {}) {
+export function createApp(deps: AppDependencies = {}) {
   const store = deps.store ?? cmsStore;
+  const auth = deps.auth ?? { createOAuthState, consumeOAuthState, createSession, deleteSession, getSession };
   const bot = deps.bot ?? discordBotService;
   const bridge = deps.bridge ?? workerBridge;
 
@@ -112,7 +112,7 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
   app.set("trust proxy", 1);
 
   // Preserve exact streaming/bytes for BlockTok worker routes BEFORE express.json() consumes the stream
-  app.use(["/api/blocktok", "/blocktok/inbox"], async (req, res) => {
+  if (deps.useLocalReceiver !== false) app.use(["/api/blocktok", "/blocktok/inbox"], async (req, res) => {
     try {
       const request = toWebRequest(req);
       const response = await bridge.handleWorkerRequest(request);
@@ -127,9 +127,9 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
   app.use(express.json({ limit: "4mb" }));
 
   // Auth helpers
-  function requireAdmin(req: ExpressRequest, res: ExpressResponse): SessionEntry | null {
+  async function requireAdmin(req: ExpressRequest, res: ExpressResponse): Promise<SessionEntry | null> {
     const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-    const session = getSession(sid);
+    const session = await auth.getSession(sid);
     if (!session) {
       res.status(401).json({ error: "authentication_required" });
       return null;
@@ -146,7 +146,7 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
   }
 
   // Discord OAuth endpoints
-  app.get("/api/auth/url", (_req, res) => {
+  app.get("/api/auth/url", async (_req, res) => {
     const config = isDiscordAuthConfigured();
     if (!config.configured) {
       res.status(503).json({
@@ -156,7 +156,7 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
       return;
     }
 
-    const { state, nonce, codeChallenge } = createOAuthState();
+    const { state, nonce, codeChallenge } = await auth.createOAuthState();
     res.cookie(STATE_COOKIE_NAME, nonce, {
       ...STATE_COOKIE_OPTIONS,
       maxAge: 10 * 60 * 1000
@@ -183,7 +183,7 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
 
     res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_OPTIONS);
 
-    const consumed = consumeOAuthState(state, stateNonce);
+    const consumed = await auth.consumeOAuthState(state, stateNonce);
     if (error || !code || !consumed.valid || !consumed.codeVerifier) {
       res
         .status(400)
@@ -253,14 +253,14 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
           ? `https://cdn.discordapp.com/avatars/${encodeURIComponent(me.id)}/${encodeURIComponent(me.avatar)}.png?size=64`
           : null;
 
-      const session = createSession(
+      const session = await auth.createSession(
         {
           id: String(me.id),
           username: String(me.username || "admin"),
           globalName: me.global_name ?? null,
           avatarUrl
         },
-        tokenData.access_token
+        "" // Discord access is only needed for the identity lookup above.
       );
 
       res.cookie(SESSION_COOKIE_NAME, session.sessionId, {
@@ -277,10 +277,10 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
     }
   });
 
-  app.get("/api/auth/status", (req, res) => {
+  app.get("/api/auth/status", async (req, res) => {
     const config = isDiscordAuthConfigured();
     const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-    const session = getSession(sid);
+    const session = await auth.getSession(sid);
     res.setHeader("Cache-Control", "no-store");
     res.json({
       authenticated: Boolean(session),
@@ -290,23 +290,23 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
     });
   });
 
-  app.post("/api/auth/logout", (req, res) => {
+  app.post("/api/auth/logout", async (req, res) => {
     if (!requireOriginCsrf(req, res)) return;
     const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-    deleteSession(sid);
+    await auth.deleteSession(sid);
     res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
     res.json({ ok: true });
   });
 
   // Public site & page endpoints (strictly published content only — never drafts!)
-  app.get("/api/public/site", (_req, res) => {
+  app.get("/api/public/site", async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
-    res.json(store.getPublicSite());
+    res.json(await store.getPublicSite());
   });
 
-  app.get("/api/public/page", (req, res) => {
+  app.get("/api/public/page", async (req, res) => {
     const rawSlug = typeof req.query["slug"] === "string" ? req.query["slug"] : "/";
-    const page = store.getPublicPageBySlug(rawSlug);
+    const page = await store.getPublicPageBySlug(rawSlug);
     res.setHeader("Cache-Control", "no-store");
     if (!page) {
       res.status(404).json({ error: "not_found" });
@@ -316,8 +316,8 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
   });
 
   // Public media endpoint: ONLY serves assets referenced by a currently published revision
-  app.get("/api/public/media/:id", (req, res) => {
-    const asset = store.getMediaAsset(req.params.id, false);
+  app.get("/api/public/media/:id", async (req, res) => {
+    const asset = await store.getMediaAsset(req.params.id, false);
     if (!asset) {
       res.status(404).json({ error: "not_found" });
       return;
@@ -329,15 +329,15 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
   });
 
   // Admin media upload & private preview endpoints (strictly gated)
-  app.get("/api/admin/media", (req, res) => {
-    if (!requireAdmin(req, res)) return;
+  app.get("/api/admin/media", async (req, res) => {
+    if (!await requireAdmin(req, res)) return;
     res.setHeader("Cache-Control", "no-store");
-    res.json({ assets: store.listMediaAssets() });
+    res.json({ assets: await store.listMediaAssets() });
   });
 
-  app.get("/api/admin/media/:id", (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const asset = store.getMediaAsset(req.params.id, true);
+  app.get("/api/admin/media/:id", async (req, res) => {
+    if (!await requireAdmin(req, res)) return;
+    const asset = await store.getMediaAsset(req.params.id, true);
     if (!asset) {
       res.status(404).json({ error: "not_found" });
       return;
@@ -348,8 +348,8 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
     res.send(asset.data);
   });
 
-  app.post("/api/admin/media", (req, res) => {
-    const session = requireAdmin(req, res);
+  app.post("/api/admin/media", async (req, res) => {
+    const session = await requireAdmin(req, res);
     if (!session) return;
     if (!requireOriginCsrf(req, res)) return;
 
@@ -364,7 +364,7 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
         return;
       }
       const data = Buffer.from(base64, "base64");
-      const asset = store.saveMediaAsset({
+      const asset = await store.saveMediaAsset({
         filename,
         mimeType,
         data,
@@ -384,15 +384,15 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
   });
 
   // Admin Pages & Editor endpoints (strictly gated + CSRF Origin validated on mutations)
-  app.get("/api/admin/pages", (req, res) => {
-    if (!requireAdmin(req, res)) return;
+  app.get("/api/admin/pages", async (req, res) => {
+    if (!await requireAdmin(req, res)) return;
     res.setHeader("Cache-Control", "no-store");
-    res.json({ pages: store.listPages(true) });
+    res.json({ pages: await store.listPages(true) });
   });
 
-  app.get("/api/admin/pages/:id", (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const page = store.getPage(req.params.id);
+  app.get("/api/admin/pages/:id", async (req, res) => {
+    if (!await requireAdmin(req, res)) return;
+    const page = await store.getPage(req.params.id);
     if (!page) {
       res.status(404).json({ error: "not_found" });
       return;
@@ -401,11 +401,11 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
     res.json({ page });
   });
 
-  app.post("/api/admin/pages", (req, res) => {
-    if (!requireAdmin(req, res)) return;
+  app.post("/api/admin/pages", async (req, res) => {
+    if (!await requireAdmin(req, res)) return;
     if (!requireOriginCsrf(req, res)) return;
     try {
-      const page = store.createPage(req.body ?? {});
+      const page = await store.createPage(req.body ?? {});
       res.status(201).json({ page });
     } catch (err) {
       if (err instanceof CmsValidationError) {
@@ -416,11 +416,11 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
     }
   });
 
-  app.post("/api/admin/pages/:id/duplicate", (req, res) => {
-    if (!requireAdmin(req, res)) return;
+  app.post("/api/admin/pages/:id/duplicate", async (req, res) => {
+    if (!await requireAdmin(req, res)) return;
     if (!requireOriginCsrf(req, res)) return;
     try {
-      const page = store.duplicatePage(req.params.id);
+      const page = await store.duplicatePage(req.params.id);
       res.status(201).json({ page });
     } catch (err) {
       if (err instanceof CmsNotFoundError) {
@@ -435,8 +435,8 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
     }
   });
 
-  app.put("/api/admin/pages/:id/draft", (req, res) => {
-    if (!requireAdmin(req, res)) return;
+  app.put("/api/admin/pages/:id/draft", async (req, res) => {
+    if (!await requireAdmin(req, res)) return;
     if (!requireOriginCsrf(req, res)) return;
     try {
       const body = req.body ?? {};
@@ -444,7 +444,7 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
         res.status(400).json({ error: "expectedDraftVersion is required." });
         return;
       }
-      const page = store.saveDraft(req.params.id, body);
+      const page = await store.saveDraft(req.params.id, body);
       res.json({ page });
     } catch (err) {
       if (err instanceof CmsNotFoundError) {
@@ -466,13 +466,13 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
     }
   });
 
-  app.post("/api/admin/pages/:id/publish", (req, res) => {
-    const session = requireAdmin(req, res);
+  app.post("/api/admin/pages/:id/publish", async (req, res) => {
+    const session = await requireAdmin(req, res);
     if (!session) return;
     if (!requireOriginCsrf(req, res)) return;
     try {
       const body = req.body ?? {};
-      const result = store.publishPage(req.params.id, {
+      const result = await store.publishPage(req.params.id, {
         actorId: session.user.id,
         note: typeof body.note === "string" ? body.note : undefined,
         expectedDraftVersion:
@@ -499,8 +499,8 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
     }
   });
 
-  app.post("/api/admin/pages/:id/restore", (req, res) => {
-    const session = requireAdmin(req, res);
+  app.post("/api/admin/pages/:id/restore", async (req, res) => {
+    const session = await requireAdmin(req, res);
     if (!session) return;
     if (!requireOriginCsrf(req, res)) return;
     try {
@@ -509,7 +509,7 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
         res.status(400).json({ error: "revisionId and mode ('draft' | 'publish') are required." });
         return;
       }
-      const page = store.restoreRevision(req.params.id, {
+      const page = await store.restoreRevision(req.params.id, {
         revisionId: body.revisionId,
         mode: body.mode,
         actorId: session.user.id,
@@ -537,12 +537,12 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
     }
   });
 
-  app.post("/api/admin/pages/:id/archive", (req, res) => {
-    if (!requireAdmin(req, res)) return;
+  app.post("/api/admin/pages/:id/archive", async (req, res) => {
+    if (!await requireAdmin(req, res)) return;
     if (!requireOriginCsrf(req, res)) return;
     try {
       const archived = Boolean(req.body?.archived);
-      const page = store.archivePage(req.params.id, archived);
+      const page = await store.archivePage(req.params.id, archived);
       res.json({ page });
     } catch (err) {
       if (err instanceof CmsNotFoundError) {
@@ -559,7 +559,7 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
 
   // Private Discord Bot guild/permission inspection (read-only)
   app.get("/api/admin/discord/guilds", async (req, res) => {
-    if (!requireAdmin(req, res)) return;
+    if (!await requireAdmin(req, res)) return;
     res.setHeader("Cache-Control", "no-store");
     const status = await bot.getStatus();
     res.json(status);
@@ -567,17 +567,21 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
 
   // Private BlockTok admin workspace (isolated allowlist + non-identifying telemetry)
   app.get("/api/admin/blocktok/status", async (req, res) => {
-    if (!requireAdmin(req, res)) return;
+    if (!await requireAdmin(req, res)) return;
     res.setHeader("Cache-Control", "no-store");
     const snapshot = await bridge.getAdminSnapshot();
-    res.json(snapshot);
+    res.json({ ...snapshot, policyReadOnly: deps.blockTokConsoleReadOnly === true });
   });
 
-  app.put("/api/admin/blocktok/allowlist", (req, res) => {
-    const session = requireAdmin(req, res);
+  app.put("/api/admin/blocktok/allowlist", async (req, res) => {
+    const session = await requireAdmin(req, res);
     if (!session) return;
     if (!requireOriginCsrf(req, res)) return;
     try {
+      if (deps.blockTokConsoleReadOnly) {
+        res.status(409).json({ error: "staging_policy_read_only" });
+        return;
+      }
       const { pairs, note } = req.body ?? {};
       const entry = bridge.updateAllowlist(pairs, session.user.id, note);
       res.json({
@@ -589,43 +593,7 @@ export function createApp(deps: { store?: CmsStore; bot?: DiscordBotService; bri
     }
   });
 
+  app.use("/api", (_req, res) => { res.status(404).json({ error: "not_found" }); });
+  app.use("/auth", (_req, res) => { res.status(404).json({ error: "not_found" }); });
   return app;
 }
-
-async function startServer() {
-  const app = createApp();
-  const port = 3000;
-
-  if (process.env["NODE_ENV"] !== "production") {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: "spa"
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve("dist");
-    app.use(express.static(distPath));
-    app.get(/.*/, (_req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
-    });
-  }
-
-  app.listen(port, "0.0.0.0", () => {
-    console.log(`itschase-apps server listening on http://0.0.0.0:${port}`);
-  });
-}
-
-// Start HTTP server only when executed directly (not when imported by automated tests)
-const isDirectRun =
-  typeof process.argv[1] === "string" &&
-  (process.argv[1].endsWith("server.ts") || process.argv[1].endsWith("server.js"));
-
-if (isDirectRun) {
-  startServer().catch((err) => {
-    console.error("Failed to start server:", err);
-    process.exit(1);
-  });
-}
-
-// Re-export crypto so unused import lint doesn't trigger if needed
-void crypto;

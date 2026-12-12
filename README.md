@@ -55,3 +55,54 @@ Automatic session intake (`POST` and `PATCH /api/blocktok/v1/session`) requires 
 Use `runtime.mjs` as the Worker entry point and upload `worker.mjs`, `blocktok-delivery.mjs`, and `blocktok-public-fields.mjs` alongside it. Preserve existing bindings, configuration, secrets, and the exact `BLOCKTOK_AUTO_LOG_BUILDS` value. Bind `BLOCKTOK_REPORT_PUBLISHER` to `BlockTokReportPublisher` in the same Worker. Provision that class with SQLite storage when first deploying it. Later versions must keep the binding and its namespace.
 
 `GET /api/blocktok/v3/diagnostics` shows schema and binding readiness without writing a report. Verify that the legacy v1 policy and validation still work before the client release. Use a real flagged Send to verify that its full accepted batch appears in GitHub, then verify a separately opted-in automatic append on an eligible build. An HTTP connection or the readiness response only checks the receiver itself.
+
+## Website staging
+
+This branch is intentionally staging-only. The reviewed Cloudflare preview is
+https://apps-editor-staging.itschase.workers.dev/. It does not replace the live
+`apps` Worker. Its publication token is absent, automatic diagnostic collection
+is off, and the BlockTok console does not edit the live policy. Do not attach the
+production publisher namespace, issue token, review or queue secrets to this Worker.
+
+    bun install --frozen-lockfile
+    npm run stage:check
+    npm test
+    npm run test:stage-runtime
+
+The runtime test uses local workerd and SQLite, not Discord or GitHub credentials.
+It exercises an unapproved user, an approved identity, single-use OAuth state,
+private drafts/media, revision publishing and restore, and new runtime instances
+using the same state. `wrangler.staging.jsonc` targets **apps-editor-staging**
+only. For local browser testing: `npm run stage:local`. Use a local HTTPS setup
+matching your configured OAuth origin if testing Discord outside the runtime suite.
+
+### Enable the owner login on staging
+
+1. In the selected Discord application's OAuth2 settings, register
+   `https://apps-editor-staging.itschase.workers.dev/auth/callback` exactly.
+2. On **apps-editor-staging**, set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`
+   and `ADMIN_DISCORD_USER_ID` in Cloudflare settings. Use a secret for
+   `DISCORD_CLIENT_SECRET`; never paste credentials into source, a PR, or a chat.
+   Set `DISCORD_BOT_TOKEN` as a secret only if guild inspection should be enabled.
+   The Discord public key is not needed for login or read-only guild inspection.
+3. Sign in with the owner account, verify a different account is denied, and test
+   draft/save/preview/publish/restore on a disposable page, then archive it.
+
+### Before promoting to production
+
+- Register the exact production callback
+  `https://apps.itschase.workers.dev/auth/callback` and separately provision its
+  Discord credentials. Do not copy staging content or sessions to production.
+- Preserve every live receiver binding, secret, and existing publisher SQLite
+  namespace. On production **only** add an `AppsSiteState` SQLite migration; never
+  replay the staging migration or recreate `BlockTokReportPublisher`. Preserve the
+  exact production build allowlist and existing rate limiting. The one-line
+  1.2.75 numeric flag compatibility change mirrors the already deployed fix.
+- Upload a non-active candidate first. Check the asset bundle, OAuth origin,
+  receiver routes, deployment bindings, and compare exact preserved resource IDs.
+  The policy editor remains read-only until a separate, explicit control migration.
+- Keep the current production deployment version as rollback. Immediately after
+  a cutover, recheck homepage, private route denial, live owner sign-in, receiver
+  publication readiness, 1.2.75 collection policy, and a separately opted-in test
+  session. If a check fails, roll back to that retained version; don't delete
+  Durable Object namespaces.

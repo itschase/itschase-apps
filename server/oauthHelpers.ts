@@ -12,7 +12,7 @@ export interface DiscordUserProfile {
   avatarUrl: string | null;
 }
 
-interface PendingStateEntry {
+export interface PendingStateEntry {
   nonceHash: string;
   codeVerifier: string;
   expiresAt: number;
@@ -80,21 +80,21 @@ export function timingSafeEqualStrings(a: string, b: string): boolean {
   return crypto.timingSafeEqual(left, right);
 }
 
-export function createOAuthState(): { state: string; nonce: string; codeChallenge: string } {
+export function createOAuthState(storage = pendingStates): { state: string; nonce: string; codeChallenge: string } {
   const now = Date.now();
-  for (const [key, entry] of pendingStates.entries()) {
-    if (entry.expiresAt <= now) pendingStates.delete(key);
+  for (const [key, entry] of storage.entries()) {
+    if (entry.expiresAt <= now) storage.delete(key);
   }
-  while (pendingStates.size >= MAX_PENDING_STATES) {
-    const oldestKey = pendingStates.keys().next().value;
+  while (storage.size >= MAX_PENDING_STATES) {
+    const oldestKey = storage.keys().next().value;
     if (!oldestKey) break;
-    pendingStates.delete(oldestKey);
+    storage.delete(oldestKey);
   }
   const state = crypto.randomBytes(32).toString("hex");
   const nonce = crypto.randomBytes(32).toString("hex");
   const codeVerifier = base64Url(crypto.randomBytes(32));
   const codeChallenge = base64Url(crypto.createHash("sha256").update(codeVerifier).digest());
-  pendingStates.set(state, {
+  storage.set(state, {
     nonceHash: sha256Hex(nonce),
     codeVerifier,
     expiresAt: now + STATE_TTL_MS
@@ -104,12 +104,13 @@ export function createOAuthState(): { state: string; nonce: string; codeChalleng
 
 export function consumeOAuthState(
   incomingState: string | undefined,
-  cookieNonce: string | undefined
+  cookieNonce: string | undefined,
+  storage = pendingStates
 ): { valid: boolean; codeVerifier?: string } {
   if (!incomingState || !cookieNonce) return { valid: false };
-  const entry = pendingStates.get(incomingState);
+  const entry = storage.get(incomingState);
   if (!entry) return { valid: false };
-  pendingStates.delete(incomingState);
+  storage.delete(incomingState);
   if (entry.expiresAt <= Date.now()) return { valid: false };
   if (!timingSafeEqualStrings(entry.nonceHash, sha256Hex(cookieNonce))) {
     return { valid: false };
@@ -117,15 +118,15 @@ export function consumeOAuthState(
   return { valid: true, codeVerifier: entry.codeVerifier };
 }
 
-export function createSession(user: DiscordUserProfile, accessToken: string): SessionEntry {
+export function createSession(user: DiscordUserProfile, accessToken: string, storage = sessions): SessionEntry {
   const now = Date.now();
-  for (const [key, entry] of sessions.entries()) {
-    if (entry.expiresAt <= now) sessions.delete(key);
+  for (const [key, entry] of storage.entries()) {
+    if (entry.expiresAt <= now) storage.delete(key);
   }
-  while (sessions.size >= MAX_SESSIONS) {
-    const oldestKey = sessions.keys().next().value;
+  while (storage.size >= MAX_SESSIONS) {
+    const oldestKey = storage.keys().next().value;
     if (!oldestKey) break;
-    sessions.delete(oldestKey);
+    storage.delete(oldestKey);
   }
   const sessionId = crypto.randomBytes(32).toString("hex");
   const csrfToken = crypto.randomBytes(24).toString("hex");
@@ -136,21 +137,21 @@ export function createSession(user: DiscordUserProfile, accessToken: string): Se
     csrfToken,
     expiresAt: now + SESSION_TTL_MS
   };
-  sessions.set(sessionId, entry);
+  storage.set(sessionId, entry);
   return entry;
 }
 
-export function getSession(sessionId: string | undefined): SessionEntry | null {
+export function getSession(sessionId: string | undefined, storage = sessions): SessionEntry | null {
   if (!sessionId) return null;
-  const entry = sessions.get(sessionId);
+  const entry = storage.get(sessionId);
   if (!entry) return null;
   if (entry.expiresAt <= Date.now()) {
-    sessions.delete(sessionId);
+    storage.delete(sessionId);
     return null;
   }
   const adminId = process.env["ADMIN_DISCORD_USER_ID"]?.trim();
   if (!adminId || !timingSafeEqualStrings(entry.user.id, adminId)) {
-    sessions.delete(sessionId);
+    storage.delete(sessionId);
     return null;
   }
   return entry;

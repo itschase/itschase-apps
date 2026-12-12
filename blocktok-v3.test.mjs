@@ -47,7 +47,7 @@ function installFixture(t) {
     return Response.json(entry,{status:201});
   });
   const env = {
-    BLOCKTOK_AUTO_LOG_BUILDS:"1.2.72:0,1.2.73:0",
+    BLOCKTOK_AUTO_LOG_BUILDS:"1.2.72:0,1.2.73:0,1.2.75:0",
     GITHUB_ISSUE_CREATE_TOKEN:"mock",
     REPORT_LIMIT:{ limit:async ({key})=>({success:limit!==key}) },
     BLOCKTOK_REPORT_PUBLISHER:{
@@ -192,4 +192,22 @@ test("1.2.73 structure attachment scalars are compatible in manual and automatic
   assert.equal(ack.sequence,2);
   assert.equal(ack.rows,1);
   assert.match(f.comments[0].body,/visible, detached/);
+});
+
+test("1.2.75 numeric attachment flags work for both explicit and opted-in automatic uploads", async t => {
+  const f = installFixture(t);
+  const input = report([[21,"structure","observed",5,[],2,{
+    kind:"ui",surface:"live",coverage:"truncated",
+    nodes:[["add","ExampleControl","ExampleContainer","control","center","visible",1]]
+  }]]);
+  input.blocktok = "1.2.75";
+  const auto = {"BlockTok-Report-Visibility":"public-session-v3","BlockTok-Preview":"0",
+    "BlockTok-Consent":"granted","BlockTok-Submission":"252a7d6a-80d0-463b-948e-6e7ac6c86748"};
+  assert.equal((await f.submit(input)).status,201);
+  assert.equal((await f.submit(input,auto)).status,201);
+  for (const invalid of [2, "1"]) {
+    const next = structuredClone(input);
+    next.events[0][6].nodes[0][6] = invalid;
+    assert.equal((await f.submit(next)).status,400);
+  }
 });

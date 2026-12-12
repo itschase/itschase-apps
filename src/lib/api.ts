@@ -41,6 +41,7 @@ export interface DiscordBotStatusResponse {
 
 export interface BlockTokAdminStatusResponse {
   isolatedMode: true;
+  policyReadOnly?: boolean;
   allowlist: string[];
   auditLog: Array<{
     id: string;

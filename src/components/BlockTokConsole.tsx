@@ -57,6 +57,7 @@ export function BlockTokConsole() {
 
   const handleAddPair = (e: React.FormEvent) => {
     e.preventDefault();
+    if (status?.policyReadOnly) return;
     setPairError(null);
     const pair = newPairInput.trim();
     if (!PAIR_REGEX.test(pair)) {
@@ -76,6 +77,7 @@ export function BlockTokConsole() {
   };
 
   const handleConfirmAllowlist = async () => {
+    if (status?.policyReadOnly) return;
     setSaving(true);
     try {
       await api.updateBlockTokAllowlist(draftPairs, auditNote);
@@ -115,6 +117,7 @@ export function BlockTokConsole() {
         </Button>
       </div>
 
+      {status.policyReadOnly && <p className="text-sm text-muted-foreground">Staging only. Live log collection settings and traffic are not connected.</p>}
       {/* Release channels */}
       <section className="space-y-4">
         <h2 className="text-sm font-semibold text-foreground">Verified release channels</h2>
@@ -438,7 +441,7 @@ export function BlockTokConsole() {
             <Button variant="outline" onClick={() => setConfirmOpen(false)}>
               Cancel
             </Button>
-            <Button disabled={saving} onClick={handleConfirmAllowlist}>
+            <Button disabled={saving || status.policyReadOnly} onClick={handleConfirmAllowlist}>
               {saving ? "Applying..." : "Confirm change"}
             </Button>
           </DialogFooter>
