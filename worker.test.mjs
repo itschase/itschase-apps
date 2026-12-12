@@ -123,9 +123,19 @@ test("an explicitly public report embeds all events in the GitHub issue",async t
     return Response.json({number:14},{status:201});
   });
   const report={schema:2,blocktok:"1.2.1",tiktok:"48.1.0",ios:"27.2.1",
-    events:Array.from({length:600},(_,i)=>[i,"miss","observed",i,["UI class: TestController"+i,"Native selector: exampleSelector:","Shop signal absent"]])};
+    events:[
+      [0,"external","requested",1,["LIVE labels: v1 r1 h1 prior0 b0","App image UUID: 11111111-1111-1111-1111-111111111111","App call site: f2 +0x1234"]],
+      [1,"block","success",18,[]],
+      [2,"external","requested",2,["LIVE labels: v2 r3 h4 prior1 b18","GBLStreamMediaCoverView"]],
+      [3,"external","success",1,["External open accepted by iOS"]],
+      [4,"external","success",2,["External open accepted by iOS"]],
+      [5,"interruption","window_key",3,["OECTuringPresentView"]],
+      [6,"external","observed",1,["URL route: x-safari-https","Universal-link-only option: not supplied","No observed synchronous touch dispatch","Platform frame: f4 UIKitCore +0x1234 -[UIWindow sendEvent:]"]],
+      ...Array.from({length:593},(_,i)=>[i+7,"miss","observed",i,["UI class: TestController"+i,"Native selector: exampleSelector:","Shop signal absent"]])
+    ]};
   assert.equal((await send(report,"unknown")).status,400);
   assert.equal(reports.size,0);
+  assert.equal((await send({...report,events:[[0,"external","observed",1,["URL route: https://private.invalid/?token=secret"]]]},"public-github-v1")).status,400);
   const res=await send(report,"public-github-v1");
   const {id}=await res.json(); await Promise.all(pending);
   assert.equal(res.status,201);
@@ -141,4 +151,35 @@ test("an explicitly public report embeds all events in the GitHub issue",async t
   assert.deepEqual({...bodies[0],events:bodies.flatMap(p=>p.events)},report);
   assert.deepEqual(JSON.parse(reports.get("direct-ticket-log:"+id).value),{issue:14,posted:2,total:2});
   assert.equal(reports.get("report:"+id).options.expirationTtl,604800);
+});
+
+test("a session opens one issue and appends only through its capability",async t=>{
+  const storage=new Map(), posts=[];
+  const env={GITHUB_ISSUE_CREATE_TOKEN:"local-test",REPORT_LIMIT:{limit:async()=>({success:true})},
+    REPORTS:{get:async k=>storage.get(k)??null,put:async(k,v)=>storage.set(k,v),delete:async k=>storage.delete(k)}};
+  t.mock.method(globalThis,"fetch",async (url,opts)=>{
+    posts.push({url,body:JSON.parse(opts.body)});
+    return Response.json({number:42},{status:201});
+  });
+  const token=crypto.randomUUID();
+  const send=(method,key,events,visibility="public-session-v1")=>worker.fetch(new Request("https://example.test/api/blocktok/v1/session",{
+    method,headers:{"Content-Type":"application/json","BlockTok-Session":key,"BlockTok-Report-Visibility":visibility},
+    body:JSON.stringify({schema:2,blocktok:"1.2.3",tiktok:"48.1.0",ios:"27.2.1",events})
+  }),env,{});
+  const opening=[[0,"interruption","observed",0,[]]];
+  const handoff=[[42,"external","observed",1,["URL route: x-safari-https","No observed synchronous touch dispatch"]]];
+  assert.equal((await send("POST",token,opening,"")).status,400);
+  assert.equal((await send("POST",token,opening,"public-github-v1")).status,400);
+  assert.equal((await send("POST","------------------------------------",opening)).status,400);
+  assert.equal(posts.length,0);
+  assert.equal((await send("PATCH",crypto.randomUUID(),handoff)).status,404);
+  assert.equal((await send("POST",token,opening)).status,201);
+  assert.equal((await send("POST",token,opening)).status,200);
+  assert.equal((await send("PATCH",token,handoff)).status,200);
+  assert.equal(posts.length,2);
+  assert.match(posts[1].url,/\/42\/comments$/);
+  assert.match(posts[1].body.body,/x-safari-https/);
+  assert.ok(posts.every(post=>!JSON.stringify(post).includes(token)));
+  assert.equal((await send("POST",crypto.randomUUID(),opening)).status,201);
+  assert.equal(posts.length,3);
 });

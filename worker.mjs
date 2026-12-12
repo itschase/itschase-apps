@@ -128,7 +128,9 @@ async function readReport(request) {
 }
 
 const version = value => typeof value === "string" && /^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?$/.test(value);
-const runtimeSymbol = /^(?:UI class: [A-Za-z_$][A-Za-z0-9_.$]{0,159}|Native selector: [A-Za-z_][A-Za-z0-9_:]{0,119})(?![\s\S])/;
+const runtimeSymbol = /^(?:UI class: [A-Za-z_$][A-Za-z0-9_.$]{0,159}|Native selector: [A-Za-z_][A-Za-z0-9_:]{0,119}|LIVE labels: v\d{1,4} r\d{1,4} h\d{1,4} prior\d{1,4} b\d{1,8})(?![\s\S])/;
+const appCallSite = /^(?:App image UUID: (?:[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|unknown)|App call site: (?:f(?:[1-9]|1[0-9]|2[0-3]) \+0x[0-9a-f]{1,16}|unobserved))(?![\s\S])/;
+const handoffOrigin = /^(?:URL route: (?:https?|x-safari-https?|other scheme|unverified)|Universal-link-only option: (?:yes|no|not supplied)|No observed synchronous (?:control|touch) dispatch|Open nested in (?:control dispatch \(touch event\)|control dispatch \(no event supplied\)|completed touch dispatch)|Platform frame: f(?:[1-9]|[1-3][0-9]) [A-Za-z0-9_.-]{1,80} \+0x[0-9a-f]{1,16}(?: (?:[+-]\[[A-Za-z0-9_.$(): +\-]{1,300}\]|[_A-Za-z0-9]+))?)(?![\s\S])/;
 
 function validReport(report) {
   if (!report || typeof report !== "object" || Object.keys(report).length !== 5 ||
@@ -139,7 +141,9 @@ function validReport(report) {
     SCOPES.has(entry[1]) && EVENTS.has(entry[2]) &&
     Number.isSafeInteger(entry[3]) && entry[3] >= 0 && entry[3] <= 100000 &&
     (report.schema === 1 || (Array.isArray(entry[4]) && entry[4].length <= 20 &&
-      entry[4].every(detail => typeof detail === "string" && (DETAILS.has(detail) || runtimeSymbol.test(detail))))));
+      entry[4].every(detail => typeof detail === "string" && (DETAILS.has(detail) || runtimeSymbol.test(detail) ||
+        (entry[1] === "external" && entry[2] === "requested" && appCallSite.test(detail)) ||
+        ((entry[1] === "external" || entry[1] === "interruption") && handoffOrigin.test(detail)))))));
 }
 
 async function receive(request, env, ctx) {
@@ -198,6 +202,47 @@ function githubPost(env,url,body) {
       Authorization:"Bearer "+env.GITHUB_ISSUE_CREATE_TOKEN},
     body:JSON.stringify(body)
   });
+}
+async function sessionReport(request, env) {
+  if(request.headers.get("BlockTok-Report-Visibility")!=="public-session-v1")
+    return json({error:"public_reporting_not_enabled"},400);
+  const token=request.headers.get("BlockTok-Session") ?? "";
+  if(request.headers.has("Origin")||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(token)) return json({error:"invalid_session"},400);
+  if(!env.GITHUB_ISSUE_CREATE_TOKEN) return json({error:"filing_unavailable"},503);
+  const {success}=await env.REPORT_LIMIT.limit({key:"session:"+ (request.headers.get("CF-Connecting-IP") ?? "unknown")});
+  if(!success) return json({error:"try_later"},429,{"Retry-After":"60"});
+  const [status,report]=await readReport(request);
+  if(!report) return json({error:"invalid_report"},status);
+  const marker=await ticketMarker(token);
+  const key="public-session:"+marker;
+  const value=await env.REPORTS.get(key);
+  let issue=Number(value);
+  const parts=diagnosticLogParts(report);
+  const opening=request.method==="POST";
+  if(opening&&issue>0) return json({issue},200);
+  if(opening&&value==="pending") return json({error:"creation_pending"},409);
+  if(!opening&&!(issue>0)) return json({error:"session_not_found"},404);
+  if(opening){
+    const allowed=await env.REPORT_LIMIT.limit({key:"blocktok-issue-create:global"});
+    if(!allowed.success) return json({error:"try_later"},429,{"Retry-After":"60"});
+    await env.REPORTS.put(key,"pending",{expirationTtl:RETENTION});
+    const response=await githubPost(env,ISSUE_API,{
+      title:"BlockTok "+report.blocktok+" diagnostic session ("+marker.slice(0,12)+")",
+      body:parts[0],labels:["bug"]
+    });
+    if(response.status!==201){
+      if(response.status>=400&&response.status<500) await env.REPORTS.delete(key);
+      return json({error:"filing_unavailable"},503);
+    }
+    issue=(await response.json()).number;
+    if(!Number.isSafeInteger(issue)||issue<1) return json({error:"filing_unavailable"},503);
+    await env.REPORTS.put(key,String(issue),{expirationTtl:RETENTION});
+  }
+  for(const part of opening?parts.slice(1):parts){
+    const response=await githubPost(env,ISSUE_API+"/"+issue+"/comments",{body:part});
+    if(response.status!==201) return json({error:"update_unconfirmed",issue},503);
+  }
+  return json({issue},opening?201:200);
 }
 async function enqueueDiagnostic(env,id,version,publicReport) {
   const options={expirationTtl:RETENTION,metadata:{blocktok:version}};
@@ -316,6 +361,8 @@ export default {
         return await privateTicketQueue(request, env, url);
       if (pathname === "/api/blocktok/v1/reports" && request.method === "POST")
         return await receive(request, env, ctx);
+      if(pathname==="/api/blocktok/v1/session"&&["POST","PATCH"].includes(request.method))
+        return await sessionReport(request,env);
       if ((pathname === "/blocktok/inbox" || pathname.startsWith("/blocktok/inbox/")) && request.method === "GET")
         return await inbox(request, env, authorization, url);
       return json({ error: "not_found" }, 404);
