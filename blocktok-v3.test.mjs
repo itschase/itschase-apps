@@ -165,3 +165,31 @@ test("long v3 reports publish every part in order across a rejected append",asyn
   const times=pages.flatMap(page=>Array.from(page.body.matchAll(/(\d+) ms \| search/g),m=>Number(m[1])));
   assert.deepEqual(times,events.map(event=>event[0]));
 });
+
+test("1.2.73 structure attachment scalars are compatible in manual and automatic reports", async t => {
+  const f=installFixture(t);
+  const session={"BlockTok-Report-Visibility":"public-session-v3","BlockTok-Preview":"0",
+    "BlockTok-Consent":"granted","BlockTok-Submission":"4d2fb140-5174-475d-b0cd-a0c781a24890"};
+  const structure=(value)=>[[21,"structure","observed",5,[],2,
+    {kind:"ui",surface:"live",coverage:"truncated",nodes:[
+      ["add","ExampleControl","ExampleContainer","control","center","visible",value],
+      ["remove","ExamplePlayer","ExampleContainer","player","center","unknown",0]
+    ]}]];
+  for (const value of ["1", 2, null, {}, -1]){
+    assert.equal((await f.submit(report(structure(value)))).status,400);
+  }
+  const incompatible=report(structure(1));
+  incompatible.blocktok="1.2.74";
+  assert.equal((await f.submit(incompatible)).status,400);
+  assert.equal((await f.submit(report(structure(1)))).status,201);
+  assert.equal((await f.submit(report(structure(1)),session)).status,201);
+  assert.match(f.issues[0].body,/visible, attached/);
+  assert.match(f.issues[0].body,/unknown, detached/);
+  const result=await f.submit(report(structure(0)),{...session,"BlockTok-Batch":"2"});
+  assert.equal(result.status,201);
+  const ack=await result.json();
+  assert.equal(ack.issue,11);
+  assert.equal(ack.sequence,2);
+  assert.equal(ack.rows,1);
+  assert.match(f.comments[0].body,/visible, detached/);
+});

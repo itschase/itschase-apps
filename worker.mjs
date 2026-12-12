@@ -346,14 +346,18 @@ const className = /^[A-Za-z_$][A-Za-z0-9_.$]{0,95}(?![\s\S])/;
 const measurementCodes = new Set(["renderer", "signal", "evaluated", "skipped", "settled", "playback"]);
 const visitId = value => Number.isInteger(value) && value >= 0 && value <= 1_000_000;
 
-function validStructure(extra) {
+function validStructure(extra, blocktok) {
+  // The 1.2.73 Objective-C serializer boxes its attachment comparison as
+  // a numeric 0 or 1. It is a flag, not an identifier or a free-form value.
+  const validAttachment = value => typeof value === "boolean" ||
+    (blocktok === "1.2.73" && (value === 0 || value === 1));
   return hasKeys(extra, "kind", "surface", "coverage", "nodes") && extra.kind === "ui" &&
     structureSurfaces.has(extra.surface) && coverageCodes.has(extra.coverage) &&
     Array.isArray(extra.nodes) && extra.nodes.length <= 12 && extra.nodes.every(node =>
       Array.isArray(node) && node.length === 7 && ["add", "remove", "change"].includes(node[0]) &&
       typeof node[1] === "string" && className.test(node[1]) &&
       typeof node[2] === "string" && className.test(node[2]) && structuralRoles.has(node[3]) &&
-      structuralRegions.has(node[4]) && structuralVisibility.has(node[5]) && typeof node[6] === "boolean");
+      structuralRegions.has(node[4]) && structuralVisibility.has(node[5]) && validAttachment(node[6]));
 }
 
 function validReportV3(report, publication) {
@@ -374,7 +378,7 @@ function validReportV3(report, publication) {
            (scope === "external" && code === "requested" && appCallSite.test(detail)) ||
            (["external", "interruption"].includes(scope) && handoffOrigin.test(detail))))) return false;
     last = time;
-    if (scope === "structure") return code === "observed" && extra !== null && validStructure(extra);
+    if (scope === "structure") return code === "observed" && extra !== null && validStructure(extra, report.blocktok);
     if (extra === null) return true;
     if (publication !== "manual" || scope !== "miss" || code !== "observed" || operation === 0 ||
         marked.has(operation) || ++flags > 16 || !validFlag(extra)) return false;
