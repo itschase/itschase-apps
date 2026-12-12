@@ -2,6 +2,23 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "./worker.mjs";
 
+function readVisibleIssueLog(body) {
+  assert.ok(Buffer.byteLength(body)<=49_000,"formatted issue body fits its byte budget");
+  assert.doesNotMatch(body,/\x60{3}|<pre\b|<code\b/i);
+  const metadata=body.match(/<p><strong>Schema:<\/strong> (\d+) · <strong>BlockTok:<\/strong> ([\d.]+) · <strong>TikTok:<\/strong> ([\d.]+) · <strong>iOS:<\/strong> ([\d.]+)<\/p>\n\n<p>([\s\S]+)<\/p>/);
+  assert.ok(metadata,"log has visible metadata and one naturally wrapping paragraph");
+  const [,schema,blocktok,tiktok,ios,rows]=metadata;
+  const events=rows.split("<br>\n").map(row=>{
+    const decoded=row.replace(/&(amp|lt|gt);/g,(_,entity)=>({amp:"&",lt:"<",gt:">"})[entity]);
+    const match=decoded.match(/^(\d+) ms \| ([a-z_]+) \| ([a-z_]+) \| operation (\d+)(?: — (.+))?$/);
+    assert.ok(match,decoded);
+    const [,time,scope,kind,operation,evidence]=match;
+    return [+time,scope,kind,+operation,...(+schema===2?[evidence?evidence.split(" · "):[]]:[])];
+  });
+  return {schema:+schema,blocktok,tiktok,ios,events};
+}
+
+
 test("public intake validates and rate limits reports while review remains private", async () => {
   const records = new Map();
   let blocked = false;
@@ -142,11 +159,10 @@ test("an explicitly public report embeds all events in the GitHub issue",async t
   assert.equal(posts.length,2);
   assert.match(posts[0].body.title,/^BlockTok 1\.2\.1 diagnostic/);
   assert.match(posts[1].url,/\/issues\/14\/comments$/);
-  const fence=String.fromCharCode(96,96,96);
-  const bodies=posts.map(({body})=>{
-    assert.ok(body.body.length<51_000);
+  const bodies=posts.map(({body},i)=>{
+    assert.match(body.body,new RegExp("part "+(i+1)+" of "+posts.length));
     assert.ok(!body.body.includes(id));
-    return JSON.parse(body.body.split(fence+"json\n")[1].split("\n"+fence)[0]);
+    return readVisibleIssueLog(body.body);
   });
   assert.deepEqual({...bodies[0],events:bodies.flatMap(p=>p.events)},report);
   assert.deepEqual(JSON.parse(reports.get("direct-ticket-log:"+id).value),{issue:14,posted:2,total:2});
@@ -178,8 +194,36 @@ test("a session opens one issue and appends only through its capability",async t
   assert.equal((await send("PATCH",token,handoff)).status,200);
   assert.equal(posts.length,2);
   assert.match(posts[1].url,/\/42\/comments$/);
-  assert.match(posts[1].body.body,/x-safari-https/);
+  const meta={schema:2,blocktok:"1.2.3",tiktok:"48.1.0",ios:"27.2.1"};
+  assert.deepEqual(readVisibleIssueLog(posts[0].body.body),{...meta,events:opening});
+  assert.deepEqual(readVisibleIssueLog(posts[1].body.body),{...meta,events:handoff});
   assert.ok(posts.every(post=>!JSON.stringify(post).includes(token)));
   assert.equal((await send("POST",crypto.randomUUID(),opening)).status,201);
   assert.equal(posts.length,3);
+});
+
+test("session chunks preserve long rows and all fields under the formatted byte limit",async t=>{
+  const storage=new Map(), posts=[];
+  const env={GITHUB_ISSUE_CREATE_TOKEN:"local-test",REPORT_LIMIT:{limit:async()=>({success:true})},
+    REPORTS:{get:async k=>storage.get(k)??null,put:async(k,v)=>storage.set(k,v),delete:async k=>storage.delete(k)}};
+  t.mock.method(globalThis,"fetch",async (url,{body})=>{
+    posts.push({url,...JSON.parse(body)});
+    return Response.json({number:15},{status:201});
+  });
+  const token=crypto.randomUUID();
+  const event=Array.from({length:14},(_,i)=>"Platform frame: f4 Fixture +0x1 -[Fixture "+String.fromCharCode(65+i).repeat(275)+":]");
+  const report={schema:2,blocktok:"1.2.3",tiktok:"48.1.0",ios:"27.2.1",
+    events:Array.from({length:25},(_,i)=>[i+1,"external","observed",i,event])};
+  const send=(method,report)=>worker.fetch(new Request("https://example.test/api/blocktok/v1/session",{
+    method,headers:{"Content-Type":"application/json","BlockTok-Session":token,"BlockTok-Report-Visibility":"public-session-v1"},
+    body:JSON.stringify(report)
+  }),env,{});
+  const first={schema:1,blocktok:"1.2.3",tiktok:"48.1.0",ios:"27.2.1",events:[[0,"miss","observed",0]]};
+  assert.equal((await send("POST",first)).status,201);
+  assert.deepEqual(readVisibleIssueLog(posts.shift().body),first);
+  assert.equal((await send("PATCH",report)).status,200);
+  assert.ok(posts.length>=3);
+  assert.ok(posts.every(part=>part.url.endsWith("/issues/15/comments")&&!part.body.includes(token)));
+  const parts=posts.map(({body})=>readVisibleIssueLog(body));
+  assert.deepEqual({...parts[0],events:parts.flatMap(part=>part.events)},report);
 });

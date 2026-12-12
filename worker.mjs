@@ -175,24 +175,34 @@ async function ticketMarker(id) {
   return Array.from(hash,b=>b.toString(16).padStart(2,"0")).join("");
 }
 function diagnosticLogParts(report) {
-  const {events,...versions}=report;
+  const {schema,blocktok,tiktok,ios,events}=report;
+  const text=value=>String(value).replace(/[&<>]/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;"})[char]);
+  const metadata="<p><strong>Schema:</strong> "+schema+" · <strong>BlockTok:</strong> "+text(blocktok)+
+    " · <strong>TikTok:</strong> "+text(tiktok)+" · <strong>iOS:</strong> "+text(ios)+"</p>";
+  const wrap=(rows,label)=>"<details><summary>Full diagnostic log"+label+"</summary>\n\n"+
+    metadata+"\n\n<p>"+rows.join("<br>\n")+"</p>\n\n</details>";
+
+  // Measure the rendered body, not the input JSON. Reserve space for the issue/comment marker
+  // and the longest possible part label; this keeps every GitHub body under 49,000 UTF-8 bytes.
+  const encoder=new TextEncoder();
+  const byteLength=value=>encoder.encode(value).length;
+  const maxRows=49_000-128-byteLength(wrap([]," (part "+events.length+" of "+events.length+")"));
   const parts=[];
   let batch=[], length=0;
-  for (const event of events) {
-    const row=JSON.stringify(event);
-    if (length+row.length+2>49_000 && batch.length) {
+  for (const [time,scope,event,operation,details] of events) {
+    const evidence=details?.length ? " — "+details.join(" · ") : "";
+    const row=text(time+" ms | "+scope+" | "+event+" | operation "+operation+evidence);
+    const bytes=byteLength(row);
+    if (batch.length && length+5+bytes>maxRows) {
       parts.push(batch);
       batch=[];
       length=0;
     }
-    batch.push(event);
-    length+=row.length+2;
+    length+=(batch.length?5:0)+bytes;
+    batch.push(row);
   }
   if (batch.length) parts.push(batch);
-  const fence=String.fromCharCode(96,96,96);
-  return parts.map((events,i)=>"<details><summary>Full diagnostic log"+
-    (parts.length>1?" (part "+(i+1)+" of "+parts.length+")":"")+
-    "</summary>\n\n"+fence+"json\n"+JSON.stringify({...versions,events})+"\n"+fence+"\n\n</details>");
+  return parts.map((rows,i)=>wrap(rows,parts.length>1?" (part "+(i+1)+" of "+parts.length+")":""));
 }
 function githubPost(env,url,body) {
   return fetch(url,{
