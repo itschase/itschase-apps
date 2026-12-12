@@ -2,6 +2,23 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "./worker.mjs";
 
+function readVisibleIssueLog(body) {
+  assert.ok(Buffer.byteLength(body)<=49_000,"formatted issue body fits its byte budget");
+  assert.doesNotMatch(body,/\x60{3}|<pre\b|<code\b/i);
+  const metadata=body.match(/<p><strong>Schema:<\/strong> (\d+) · <strong>BlockTok:<\/strong> ([\d.]+) · <strong>TikTok:<\/strong> ([\d.]+) · <strong>iOS:<\/strong> ([\d.]+)<\/p>\n\n<p>([\s\S]+)<\/p>/);
+  assert.ok(metadata,"log has visible metadata and one naturally wrapping paragraph");
+  const [,schema,blocktok,tiktok,ios,rows]=metadata;
+  const events=rows.split("<br>\n").map(row=>{
+    const decoded=row.replace(/&(amp|lt|gt);/g,(_,entity)=>({amp:"&",lt:"<",gt:">"})[entity]);
+    const match=decoded.match(/^(\d+) ms \| ([a-z_]+) \| ([a-z_]+) \| operation (\d+)(?: — (.+))?$/);
+    assert.ok(match,decoded);
+    const [,time,scope,kind,operation,evidence]=match;
+    return [+time,scope,kind,+operation,...(+schema===2?[evidence?evidence.split(" · "):[]]:[])];
+  });
+  return {schema:+schema,blocktok,tiktok,ios,events};
+}
+
+
 test("public intake validates and rate limits reports while review remains private", async () => {
   const records = new Map();
   let blocked = false;
@@ -142,11 +159,10 @@ test("an explicitly public report embeds all events in the GitHub issue",async t
   assert.equal(posts.length,2);
   assert.match(posts[0].body.title,/^BlockTok 1\.2\.1 diagnostic/);
   assert.match(posts[1].url,/\/issues\/14\/comments$/);
-  const fence=String.fromCharCode(96,96,96);
-  const bodies=posts.map(({body})=>{
-    assert.ok(body.body.length<51_000);
+  const bodies=posts.map(({body},i)=>{
+    assert.match(body.body,new RegExp("part "+(i+1)+" of "+posts.length));
     assert.ok(!body.body.includes(id));
-    return JSON.parse(body.body.split(fence+"json\n")[1].split("\n"+fence)[0]);
+    return readVisibleIssueLog(body.body);
   });
   assert.deepEqual({...bodies[0],events:bodies.flatMap(p=>p.events)},report);
   assert.deepEqual(JSON.parse(reports.get("direct-ticket-log:"+id).value),{issue:14,posted:2,total:2});
@@ -178,8 +194,135 @@ test("a session opens one issue and appends only through its capability",async t
   assert.equal((await send("PATCH",token,handoff)).status,200);
   assert.equal(posts.length,2);
   assert.match(posts[1].url,/\/42\/comments$/);
-  assert.match(posts[1].body.body,/x-safari-https/);
+  const meta={schema:2,blocktok:"1.2.3",tiktok:"48.1.0",ios:"27.2.1"};
+  assert.deepEqual(readVisibleIssueLog(posts[0].body.body),{...meta,events:opening});
+  assert.deepEqual(readVisibleIssueLog(posts[1].body.body),{...meta,events:handoff});
   assert.ok(posts.every(post=>!JSON.stringify(post).includes(token)));
   assert.equal((await send("POST",crypto.randomUUID(),opening)).status,201);
   assert.equal(posts.length,3);
+});
+
+test("session chunks preserve long rows and all fields under the formatted byte limit",async t=>{
+  const storage=new Map(), posts=[];
+  const env={GITHUB_ISSUE_CREATE_TOKEN:"local-test",REPORT_LIMIT:{limit:async()=>({success:true})},
+    REPORTS:{get:async k=>storage.get(k)??null,put:async(k,v)=>storage.set(k,v),delete:async k=>storage.delete(k)}};
+  t.mock.method(globalThis,"fetch",async (url,{body})=>{
+    posts.push({url,...JSON.parse(body)});
+    return Response.json({number:15},{status:201});
+  });
+  const token=crypto.randomUUID();
+  const event=Array.from({length:14},(_,i)=>"Platform frame: f4 Fixture +0x1 -[Fixture "+String.fromCharCode(65+i).repeat(275)+":]");
+  const report={schema:2,blocktok:"1.2.3",tiktok:"48.1.0",ios:"27.2.1",
+    events:Array.from({length:25},(_,i)=>[i+1,"external","observed",i,event])};
+  const send=(method,report)=>worker.fetch(new Request("https://example.test/api/blocktok/v1/session",{
+    method,headers:{"Content-Type":"application/json","BlockTok-Session":token,"BlockTok-Report-Visibility":"public-session-v1"},
+    body:JSON.stringify(report)
+  }),env,{});
+  const first={schema:1,blocktok:"1.2.3",tiktok:"48.1.0",ios:"27.2.1",events:[[0,"miss","observed",0]]};
+  assert.equal((await send("POST",first)).status,201);
+  assert.deepEqual(readVisibleIssueLog(posts.shift().body),first);
+  assert.equal((await send("PATCH",report)).status,200);
+  assert.ok(posts.length>=3);
+  assert.ok(posts.every(part=>part.url.endsWith("/issues/15/comments")&&!part.body.includes(token)));
+  const parts=posts.map(({body})=>readVisibleIssueLog(body));
+  assert.deepEqual({...parts[0],events:parts.flatMap(part=>part.events)},report);
+});
+
+const testPreview=(tag,versionHash="a".repeat(64))=>{
+  const root="https://github.com/itschase/BlockTok/releases";
+  return {draft:false,prerelease:true,tag_name:tag,html_url:root+"/tag/"+tag,
+    assets:[["BlockTok.dylib",2000,versionHash],["SHA256.txt",81,"b".repeat(64)]].map(([name,size,sha])=>({
+      name,size,state:"uploaded",digest:"sha256:"+sha,browser_download_url:root+"/download/"+tag+"/"+name
+    }))};
+};
+const previewRoute="https://example.test/api/blocktok/v1/update/preview";
+const noDiagnosticBindings=()=>new Proxy({},{
+  get(_object,name){throw new Error("preview unexpectedly accessed "+String(name));}
+});
+test("existing preview clients get only the highest verified preview and its official assets",async t=>{
+  const expected=testPreview("v1.20.5-preview.15","c".repeat(64));
+  const stable={...testPreview("v2.0.0-preview.99"),tag_name:"v2.0.0",prerelease:false};
+  const draft={...testPreview("v9.0.0-preview.19"),draft:true};
+  const spoof={...testPreview("v02.30.9-preview.999")};
+  const lower=[testPreview("v1.20.5-preview.9"),testPreview("v1.9.99-preview.150")];
+  const get=t.mock.method(globalThis,"fetch",async (url,options)=>{
+    assert.equal(url,"https://api.github.com/repos/itschase/BlockTok/releases?per_page=10");
+    assert.equal(options.method,"GET");
+    assert.equal(options.redirect,"manual");
+    assert.ok(!new Headers(options.headers).has("Authorization"));
+    assert.ok(!new Headers(options.headers).has("Cookie"));
+    return Response.json([...lower,stable,expected,spoof,draft]);
+  });
+  const req=new Request(previewRoute+"?distract=123",{headers:{authorization:"Bearer ignored",cookie:"ignored=sensitive"}});
+  const resp=await worker.fetch(req,noDiagnosticBindings(),{});
+  assert.equal(resp.status,200);
+  assert.equal(resp.headers.get("Cache-Control"),"no-store");
+  assert.deepEqual(await resp.json(),{preview:{draft:false,prerelease:true,tag_name:expected.tag_name,
+    html_url:expected.html_url,preview_build:15,sha256:"c".repeat(64),
+    assets:expected.assets.map(({digest,...asset})=>asset)}});
+  assert.equal((await worker.fetch(new Request(previewRoute,{method:"POST"}),noDiagnosticBindings(),{})).status,404);
+  assert.equal(get.mock.callCount(),1);
+});
+test("preview feed returns null only for a verified empty candidate set and never offers malformed downloads",async t=>{
+  let response;
+  t.mock.method(globalThis,"fetch",async()=>response());
+  const get=()=>worker.fetch(new Request(previewRoute),noDiagnosticBindings(),{});
+  const candidates=[{...testPreview("v1.39.0-preview.3"),prerelease:false,tag_name:"v1.39.0"},
+    testPreview("v1.3.1-beta.9")];
+  response=()=>Response.json(candidates);
+  assert.deepEqual(await (await get()).json(),{preview:null});
+  const lower=testPreview("v1.3.2-preview.2");
+  const incomplete=testPreview("v1.3.2-preview.3");
+  const badReleases=[
+    [null],{unexpected:true},
+    [lower,lower],
+    [lower,{...testPreview("v1.3.2-preview.3"),html_url:"https://other.example/releases/tag/v1.3.2-preview.3"}],
+    ...[
+      asset=>({...asset,browser_download_url:asset.browser_download_url.replace("github.com","github.com.evil.test")}),
+      asset=>({...asset,digest:"sha1:123"}),
+      asset=>({...asset,size:9_000_000}),
+      asset=>({...asset,state:"new"})
+    ].map(fn=>{
+      const next=testPreview("v1.3.2-preview.3");
+      return [lower,{...next,assets:[fn(next.assets[0]),next.assets[1]]}];
+    }),
+    [lower,{...incomplete,assets:incomplete.assets.slice(0,1)}],
+    [...Array.from({length:11},()=>lower)]
+  ];
+  for(const releases of badReleases){
+    response=()=>Response.json(releases);
+    assert.deepEqual(await (await get()).json(),{error:"preview_unavailable"});
+  }
+  for(const status of [302,403,404,429,502]){
+    response=()=>new Response("upstream failure",{status});
+    assert.equal((await get()).status,503);
+  }
+  response=()=>new Response(" ".repeat(512*1024+1));
+  assert.equal((await get()).status,503);
+});
+test("preview feed briefly caches only successful edge results",async t=>{
+  const original=Object.getOwnPropertyDescriptor(globalThis,"caches"), entries=new Map(), pending=[];
+  const cache={
+    match:async key=>entries.get(key.url)?.clone(),
+    put:async (key,value)=>{
+      assert.equal(value.status,200);
+      assert.equal(value.headers.get("Cache-Control"),"public, max-age=120");
+      entries.set(key.url,value);
+    }
+  };
+  Object.defineProperty(globalThis,"caches",{configurable:true,value:{default:cache}});
+  t.after(()=>original?Object.defineProperty(globalThis,"caches",original):Reflect.deleteProperty(globalThis,"caches"));
+  let ready=false;
+  const get=t.mock.method(globalThis,"fetch",async()=>ready?Response.json([]):new Response(null,{status:429}));
+  const call=(suffix="")=>worker.fetch(new Request(previewRoute+suffix),noDiagnosticBindings(),{waitUntil:p=>pending.push(p)});
+  assert.equal((await call()).status,503);
+  assert.equal(entries.size,0);
+  ready=true;
+  assert.deepEqual(await (await call("?first")).json(),{preview:null});
+  await Promise.all(pending);
+  ready=false;
+  const cached=await call("?second");
+  assert.equal(cached.headers.get("Cache-Control"),"no-store");
+  assert.deepEqual(await cached.json(),{preview:null});
+  assert.equal(get.mock.callCount(),2);
 });
