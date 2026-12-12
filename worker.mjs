@@ -88,6 +88,23 @@ function json(value, status = 200, extra = {}) {
 }
 
 const PREVIEW_ROUTE="/api/blocktok/v1/update/preview";
+const POLICY_ROUTE="/api/blocktok/v1/policy";
+const STABLE_RELEASE="https://api.github.com/repos/itschase/BlockTok/releases/latest";
+const STABLE_TAG=/^v(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
+const POLICY_VERSION=/^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
+const POLICY_PREVIEW=/^(0|[1-9]\d{0,7})$/;
+const DEFAULT_AUTO_LOG_BUILDS="1.2.51:2";
+
+function autoLogAllowed(env,version,preview) {
+  const config=env.BLOCKTOK_AUTO_LOG_BUILDS??DEFAULT_AUTO_LOG_BUILDS;
+  if(typeof config!=="string"||config.length>2048||!POLICY_VERSION.test(version)||!POLICY_PREVIEW.test(preview))return false;
+  const entries=config.split(",").map(item=>item.trim());
+  if(entries.length>32||!entries.every(item=>{
+    const [v,p,...extra]=item.split(":");
+    return extra.length===0&&POLICY_VERSION.test(v)&&POLICY_PREVIEW.test(p);
+  }))return false;
+  return entries.includes(version+":"+preview);
+}
 const PREVIEW_RELEASES="https://api.github.com/repos/itschase/BlockTok/releases?per_page=10";
 const PREVIEW_RELEASE_ROOT="https://github.com/itschase/BlockTok/releases";
 const PREVIEW_TAG=/^v(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})-preview\.([1-9]\d{0,7})$/;
@@ -162,6 +179,10 @@ function verifiedPreview(releases) {
     throw new Error("duplicate_preview_release");
 
   const {release,version}=candidates[0];
+  return verifiedReleaseAssets(release,true,version[3]);
+}
+
+function verifiedReleaseAssets(release,prerelease,previewBuild) {
   const tag=release.tag_name, page=PREVIEW_RELEASE_ROOT+"/tag/"+tag;
   if(release.html_url!==page||!Array.isArray(release.assets))throw new Error("invalid_preview_release_urls");
   let binaryHash;
@@ -175,7 +196,7 @@ function verifiedPreview(releases) {
     if(name==="BlockTok.dylib")binaryHash=digest[1];
     return {name,size:asset.size,state:"uploaded",browser_download_url:url};
   });
-  return {draft:false,prerelease:true,tag_name:tag,html_url:page,preview_build:version[3],sha256:binaryHash,assets};
+  return {draft:false,prerelease,tag_name:tag,html_url:page,preview_build:previewBuild,sha256:binaryHash,assets};
 }
 
 async function previewUpdate(request,ctx) {
@@ -204,6 +225,41 @@ async function previewUpdate(request,ctx) {
 
   if(cache&&ctx)ctx.waitUntil(cache.put(key,json(value,200,{"Cache-Control":"public, max-age="+PREVIEW_CACHE_SECONDS})).catch(()=>{}));
   return json(value);
+}
+
+async function stablePolicyUpdate(request,ctx) {
+  // Cache only verified public release metadata, never the per-build policy.
+  const cache=globalThis.caches?.default;
+  const key=new Request(new URL(POLICY_ROUTE+"/latest-stable",request.url),{method:"GET"});
+  try{
+    const cached=cache&&await cache.match(key);
+    if(cached)return await cached.json();
+  }catch{}
+  try{
+    const response=await fetch(STABLE_RELEASE,{method:"GET",redirect:"manual",signal:AbortSignal.timeout(6000),
+      headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2026-03-10","User-Agent":"BlockTok-Policy-Release-Feed"}});
+    const release=await readPreviewReleases(response);
+    if(release?.draft!==false||release.prerelease!==false||typeof release.tag_name!=="string"||
+       !STABLE_TAG.test(release.tag_name))return null;
+    const verified=verifiedReleaseAssets(release,false,0);
+    if(cache&&ctx)ctx.waitUntil(cache.put(key,json(verified,200,{"Cache-Control":"public, max-age="+PREVIEW_CACHE_SECONDS})).catch(()=>{}));
+    return verified;
+  }catch{return null;}
+}
+
+async function blockTokPolicy(request,env,ctx,url) {
+  const params=url.searchParams;
+  const version=params.get("version")??"",preview=params.get("preview")??"";
+  if([...params].length!==2||params.getAll("version").length!==1||params.getAll("preview").length!==1||
+     !POLICY_VERSION.test(version)||!POLICY_PREVIEW.test(preview))return json({error:"invalid_build"},400);
+  const collectLogs=autoLogAllowed(env,version,preview);
+  let update=null;
+  if(preview==="0")update=await stablePolicyUpdate(request,ctx);
+  else try{
+    const response=await previewUpdate(request,ctx);
+    if(response.ok)update=(await response.json()).preview??null;
+  }catch{}
+  return json({schema:1,version,preview:Number(preview),collectLogs,update});
 }
 
 async function authorized(input, secret) {
@@ -342,6 +398,8 @@ async function sessionReport(request, env) {
   if(!success) return json({error:"try_later"},429,{"Retry-After":"60"});
   const [status,report]=await readReport(request);
   if(!report) return json({error:"invalid_report"},status);
+  const preview=request.headers.get("BlockTok-Preview")??"";
+  if(!autoLogAllowed(env,report.blocktok,preview))return json({error:"automatic_logging_disabled"},403);
   const marker=await ticketMarker(token);
   const key="public-session:"+marker;
   const value=await env.REPORTS.get(key);
@@ -484,6 +542,7 @@ export default {
     const authorization = request.headers.get("Authorization") ?? "";
     try {
       if (pathname === "/" && request.method === "GET") return json({ service: "itschase-apps" });
+      if (pathname === POLICY_ROUTE && request.method === "GET") return await blockTokPolicy(request,env,ctx,url);
       if (pathname === PREVIEW_ROUTE && request.method === "GET") return await previewUpdate(request,ctx);
       if (pathname === "/api/blocktok/v1/ticket-queue" && request.method === "GET")
         return await privateTicketQueue(request, env, url, true);

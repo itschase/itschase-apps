@@ -179,8 +179,8 @@ test("a session opens one issue and appends only through its capability",async t
   });
   const token=crypto.randomUUID();
   const send=(method,key,events,visibility="public-session-v1")=>worker.fetch(new Request("https://example.test/api/blocktok/v1/session",{
-    method,headers:{"Content-Type":"application/json","BlockTok-Session":key,"BlockTok-Report-Visibility":visibility},
-    body:JSON.stringify({schema:2,blocktok:"1.2.3",tiktok:"48.1.0",ios:"27.2.1",events})
+    method,headers:{"Content-Type":"application/json","BlockTok-Session":key,"BlockTok-Report-Visibility":visibility,"BlockTok-Preview":"2"},
+    body:JSON.stringify({schema:2,blocktok:"1.2.51",tiktok:"48.1.0",ios:"27.2.1",events})
   }),env,{});
   const opening=[[0,"interruption","observed",0,[]]];
   const handoff=[[42,"external","observed",1,["URL route: x-safari-https","No observed synchronous touch dispatch"]]];
@@ -194,7 +194,7 @@ test("a session opens one issue and appends only through its capability",async t
   assert.equal((await send("PATCH",token,handoff)).status,200);
   assert.equal(posts.length,2);
   assert.match(posts[1].url,/\/42\/comments$/);
-  const meta={schema:2,blocktok:"1.2.3",tiktok:"48.1.0",ios:"27.2.1"};
+  const meta={schema:2,blocktok:"1.2.51",tiktok:"48.1.0",ios:"27.2.1"};
   assert.deepEqual(readVisibleIssueLog(posts[0].body.body),{...meta,events:opening});
   assert.deepEqual(readVisibleIssueLog(posts[1].body.body),{...meta,events:handoff});
   assert.ok(posts.every(post=>!JSON.stringify(post).includes(token)));
@@ -212,13 +212,13 @@ test("session chunks preserve long rows and all fields under the formatted byte 
   });
   const token=crypto.randomUUID();
   const event=Array.from({length:14},(_,i)=>"Platform frame: f4 Fixture +0x1 -[Fixture "+String.fromCharCode(65+i).repeat(275)+":]");
-  const report={schema:2,blocktok:"1.2.3",tiktok:"48.1.0",ios:"27.2.1",
+  const report={schema:2,blocktok:"1.2.51",tiktok:"48.1.0",ios:"27.2.1",
     events:Array.from({length:25},(_,i)=>[i+1,"external","observed",i,event])};
   const send=(method,report)=>worker.fetch(new Request("https://example.test/api/blocktok/v1/session",{
-    method,headers:{"Content-Type":"application/json","BlockTok-Session":token,"BlockTok-Report-Visibility":"public-session-v1"},
+    method,headers:{"Content-Type":"application/json","BlockTok-Session":token,"BlockTok-Report-Visibility":"public-session-v1","BlockTok-Preview":"2"},
     body:JSON.stringify(report)
   }),env,{});
-  const first={schema:1,blocktok:"1.2.3",tiktok:"48.1.0",ios:"27.2.1",events:[[0,"miss","observed",0]]};
+  const first={schema:1,blocktok:"1.2.51",tiktok:"48.1.0",ios:"27.2.1",events:[[0,"miss","observed",0]]};
   assert.equal((await send("POST",first)).status,201);
   assert.deepEqual(readVisibleIssueLog(posts.shift().body),first);
   assert.equal((await send("PATCH",report)).status,200);
@@ -337,4 +337,64 @@ test("preview feed briefly caches only successful edge results",async t=>{
   assert.equal(cached.headers.get("Cache-Control"),"no-store");
   assert.deepEqual(await cached.json(),{preview:null});
   assert.equal(get.mock.callCount(),2);
+});
+
+const policyRoute="https://example.test/api/blocktok/v1/policy";
+
+test("policy is no-store, exact-version and remains actionable if update lookup fails",async t=>{
+  t.mock.method(globalThis,"fetch",async()=>Response.json({}, {status:500}));
+  const get=(query,env={})=>worker.fetch(new Request(policyRoute+"?"+query),env,{});
+  const accepted=await get("version=1.2.51&preview=2");
+  assert.equal(accepted.headers.get("Cache-Control"),"no-store");
+  assert.deepEqual({...await accepted.json(),update:null},{schema:1,version:"1.2.51",preview:2,collectLogs:true,update:null});
+  for(const query of ["version=1.2.6&preview=0","version=1.2.51&preview=0","version=1.2.51&preview=1"])
+    assert.equal((await (await get(query)).json()).collectLogs,false);
+  for(const query of ["version=1.2.51","version=1.02.51&preview=2","version=1.2.51&preview=02",
+      "version=1.2.51&version=1.2.51&preview=2","version=1.2.51&preview=2&extra=unused"])
+    assert.equal((await get(query)).status,400);
+  assert.equal((await (await get("version=1.2.51&preview=2",{BLOCKTOK_AUTO_LOG_BUILDS:""})).json()).collectLogs,false);
+  assert.equal((await (await get("version=1.2.51&preview=2",{BLOCKTOK_AUTO_LOG_BUILDS:"1.2.51:2, broken"})).json()).collectLogs,false);
+  assert.equal((await (await get("version=1.2.55&preview=0",{BLOCKTOK_AUTO_LOG_BUILDS:"1.2.51:2, 1.2.55:0"})).json()).collectLogs,true);
+});
+
+test("policy returns only verified update metadata for its channel",async t=>{
+  const stable={...testPreview("v1.2.60"),prerelease:false};
+  const preview=testPreview("v1.2.70-preview.3");
+  let dataOkay=true;
+  t.mock.method(globalThis,"fetch",async(url,opts)=>{
+    assert.equal(opts.redirect,"manual");
+    assert.equal(opts.headers.Authorization,undefined);
+    assert.equal(opts.headers.Cookie,undefined);
+    if(url.endsWith("/latest"))return Response.json(dataOkay?stable:{...stable,html_url:"https://other.invalid/"});
+    assert.equal(url,"https://api.github.com/repos/itschase/BlockTok/releases?per_page=10");
+    return Response.json([stable,preview]);
+  });
+  const get=async p=>(await (await worker.fetch(new Request(policyRoute+"?version=1.2.51&preview="+p,
+    {headers:{Authorization:"Bearer ignored",Cookie:"test=ignored"}}),{},{})).json()).update;
+  const st=await get(0), pr=await get(2);
+  assert.deepEqual([st.tag_name,st.prerelease,st.preview_build,st.sha256],[stable.tag_name,false,0,"a".repeat(64)]);
+  assert.deepEqual([pr.tag_name,pr.prerelease,pr.preview_build,pr.sha256],[preview.tag_name,true,3,"a".repeat(64)]);
+  dataOkay=false;
+  assert.equal(await get(0),null);
+});
+
+test("sessions reject disabled and legacy builds before durable storage or issue creation",async t=>{
+  const env={GITHUB_ISSUE_CREATE_TOKEN:"synthetic-token",REPORT_LIMIT:{limit:async()=>({success:true})},
+    get REPORTS(){throw new Error("disabled request must never touch storage");}};
+  t.mock.method(globalThis,"fetch",async()=>{throw new Error("disabled request must never open a ticket");});
+  const token=crypto.randomUUID();
+  const send=async(method,version,preview)=>{
+    const headers={"Content-Type":"application/json","BlockTok-Report-Visibility":"public-session-v1","BlockTok-Session":token};
+    if(preview!==null)headers["BlockTok-Preview"]=preview;
+    return worker.fetch(new Request("https://example.test/api/blocktok/v1/session",{method,headers,
+      body:JSON.stringify({schema:1,blocktok:version,tiktok:"48.1.0",ios:"27.2.1",events:[[0,"miss","observed",0]]})
+    }),env,{});
+  };
+  for(const method of ["POST","PATCH"])for(const [version,preview] of [["1.2.6",null],["1.2.51","1"],["1.2.51","02"],["1.2.51","0"]]){
+    const response=await send(method,version,preview);
+    assert.equal(response.status,403);
+    assert.deepEqual(await response.json(),{error:"automatic_logging_disabled"});
+  }
+  env.BLOCKTOK_AUTO_LOG_BUILDS="";
+  assert.equal((await send("PATCH","1.2.51","2")).status,403);
 });
