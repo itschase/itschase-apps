@@ -203,6 +203,45 @@ function githubPost(env,url,body) {
     body:JSON.stringify(body)
   });
 }
+async function sessionReport(request, env) {
+  const token=request.headers.get("BlockTok-Session") ?? "";
+  if(request.headers.has("Origin")||!/^[0-9a-f-]{36}$/i.test(token)) return json({error:"invalid_session"},400);
+  if(!env.GITHUB_ISSUE_CREATE_TOKEN) return json({error:"filing_unavailable"},503);
+  const {success}=await env.REPORT_LIMIT.limit({key:"session:"+ (request.headers.get("CF-Connecting-IP") ?? "unknown")});
+  if(!success) return json({error:"try_later"},429,{"Retry-After":"60"});
+  const [status,report]=await readReport(request);
+  if(!report) return json({error:"invalid_report"},status);
+  const marker=await ticketMarker(token);
+  const key="public-session:"+marker;
+  const value=await env.REPORTS.get(key);
+  let issue=Number(value);
+  const parts=diagnosticLogParts(report);
+  const opening=request.method==="POST";
+  if(opening&&issue>0) return json({issue},200);
+  if(opening&&value==="pending") return json({error:"creation_pending"},409);
+  if(!opening&&!(issue>0)) return json({error:"session_not_found"},404);
+  if(opening){
+    const allowed=await env.REPORT_LIMIT.limit({key:"blocktok-issue-create:global"});
+    if(!allowed.success) return json({error:"try_later"},429,{"Retry-After":"60"});
+    await env.REPORTS.put(key,"pending",{expirationTtl:RETENTION});
+    const response=await githubPost(env,ISSUE_API,{
+      title:"BlockTok "+report.blocktok+" diagnostic session ("+marker.slice(0,12)+")",
+      body:parts[0],labels:["bug"]
+    });
+    if(response.status!==201){
+      if(response.status>=400&&response.status<500) await env.REPORTS.delete(key);
+      return json({error:"filing_unavailable"},503);
+    }
+    issue=(await response.json()).number;
+    if(!Number.isSafeInteger(issue)||issue<1) return json({error:"filing_unavailable"},503);
+    await env.REPORTS.put(key,String(issue),{expirationTtl:RETENTION});
+  }
+  for(const part of opening?parts.slice(1):parts){
+    const response=await githubPost(env,ISSUE_API+"/"+issue+"/comments",{body:part});
+    if(response.status!==201) return json({error:"update_unconfirmed",issue},503);
+  }
+  return json({issue},opening?201:200);
+}
 async function enqueueDiagnostic(env,id,version,publicReport) {
   const options={expirationTtl:RETENTION,metadata:{blocktok:version}};
   const enqueue=()=>env.REPORTS.put("private-ticket:" + id,id,options);
@@ -320,6 +359,8 @@ export default {
         return await privateTicketQueue(request, env, url);
       if (pathname === "/api/blocktok/v1/reports" && request.method === "POST")
         return await receive(request, env, ctx);
+      if(pathname==="/api/blocktok/v1/session"&&["POST","PATCH"].includes(request.method))
+        return await sessionReport(request,env);
       if ((pathname === "/blocktok/inbox" || pathname.startsWith("/blocktok/inbox/")) && request.method === "GET")
         return await inbox(request, env, authorization, url);
       return json({ error: "not_found" }, 404);
