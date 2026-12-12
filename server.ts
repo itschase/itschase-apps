@@ -579,7 +579,7 @@ export function createApp(deps: AppDependencies = {}) {
     if (!requireOriginCsrf(req, res)) return;
     try {
       if (deps.blockTokConsoleReadOnly) {
-        res.status(409).json({ error: "staging_policy_read_only" });
+        res.status(409).json({ error: "policy_read_only" });
         return;
       }
       const { pairs, note } = req.body ?? {};

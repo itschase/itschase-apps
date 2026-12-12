@@ -1,0 +1,59 @@
+// Preserve the existing BlockTokReportPublisher export; only AppsSiteState is new.
+{
+  "name": "apps",
+  "main": "cloudflare-site.ts",
+  "compatibility_date": "2026-12-12",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "APPS_SITE_STATE",
+        "class_name": "AppsSiteState"
+      },
+      {
+        "name": "BLOCKTOK_REPORT_PUBLISHER",
+        "class_name": "BlockTokReportPublisher"
+      }
+    ]
+  },
+  "kv_namespaces": [
+    {
+      "binding": "REPORTS",
+      "id": "08d7ca797e594861bddb968d4435a032"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "REPORT_LIMIT",
+      "namespace_id": "721624",
+      "simple": {
+        "limit": 6,
+        "period": 60
+      }
+    }
+  ],
+  "vars": {
+    "APP_URL": "https://apps.itschase.workers.dev"
+  },
+  "exports": {
+    "BlockTokReportPublisher": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    },
+    "AppsSiteState": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  }
+}

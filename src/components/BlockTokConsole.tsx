@@ -117,7 +117,7 @@ export function BlockTokConsole() {
         </Button>
       </div>
 
-      {status.policyReadOnly && <p className="text-sm text-muted-foreground">Staging only. Live log collection settings and traffic are not connected.</p>}
+      {status.policyReadOnly && <p className="text-sm text-muted-foreground">Read-only. Live log collection settings aren’t editable here yet.</p>}
       {/* Release channels */}
       <section className="space-y-4">
         <h2 className="text-sm font-semibold text-foreground">Verified release channels</h2>
