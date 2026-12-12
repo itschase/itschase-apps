@@ -1,0 +1,5 @@
+{
+  "name": "itschase-apps",
+  "description": "Shared services for itschase apps including BlockTok diagnostic intake, update policy, and preview release verification.",
+  "requestFramePermissions": []
+}
