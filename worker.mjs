@@ -464,8 +464,12 @@ function diagnosticLogParts(report) {
       (visit ? " | visit "+visit : "")+evidence);
     if (extra?.kind === "flag") {
       row+=" · Flagged "+extra.content;
-      for (const [name,field] of Object.entries(extra.fields))
-        row+=" · "+name+": "+(field.status === "visible" ? inert((name==="handle"?"@":"")+field.value) : field.status);
+      for (const [name,field] of Object.entries(extra.fields)) {
+        const value = field.status === "visible"
+          ? "<code>"+inert((name==="handle"?"@":"")+field.value)+"</code>"
+          : field.status;
+        row+=" · "+name+": "+value;
+      }
     } else if (extra?.kind === "ui") {
       row+=text(" · "+extra.surface+" "+extra.coverage);
       for (const [change,node,parent,role,region,visibility,attached] of extra.nodes)
