@@ -407,7 +407,7 @@ export function BuildNotifiers() {
         for (const k of events) current.routes[k].hooks = [res.selected];
         set({ ...res, config: data.config });
         mark(true);
-        note("Channel assigned. Review Enabled and save changes.");
+        note(current.enabled ? "Channel assigned. Save changes to apply it." : "Channel assigned. Check Enabled to start notifications, then save.");
         return;
       }
       const keepDraft = ["hook", "inspect"].includes(action) && dirty && data;
@@ -612,11 +612,11 @@ export function BuildNotifiers() {
         </p>
       )}
       {(msg || dirty || busy) && (
-        <div className="nb-bar nb-row" role="status">
-          {msg || (busy ? "Working…" : "Unsaved changes")}
+        <div className="nb-bar nb-row">
+          <span role="status">{msg || (busy ? "Working…" : "Unsaved changes")}</span>
           {dirty && (
-            <>
-              <button
+            <div className="nb-actions">
+              <button disabled={busy}
                 onClick={() => {
                   open(false);
                   pick(0);
@@ -633,7 +633,7 @@ export function BuildNotifiers() {
               >
                 Save changes
               </button>
-            </>
+            </div>
           )}
         </div>
       )}

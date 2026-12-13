@@ -147,9 +147,19 @@
   top: 68px;
   z-index: 5;
   align-items: center;
-  justify-content: space-between;
   margin-bottom: 18px;
   border-color: #824f27;
+}
+.nb-bar > span {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+.nb-actions {
+  display: flex;
+  gap: 8px;
+  margin-inline-start: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .nb aside {
   position: sticky;
