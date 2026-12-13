@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { createSampleTable, putSample, getSamplePage, expireSamples, nextSampleExpiry, SAMPLE_RETENTION_MS, type SampleSql } from "../server/blockTokSamples";
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -366,4 +368,46 @@ test("BlockTok isolated bridge updates allowlist with diff/audit and counts requ
   assert.equal(snapshot.requestCounts.reports, 1);
   assert.equal(JSON.stringify(snapshot).includes("stream_cover"), false);
   assert.equal(snapshot.auditLog.length, 1);
+});
+
+test("version checks page newest-first, deduplicate minutes, and expire at exactly 24 hours", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const sql = {
+      exec(query: string, ...params: (string|number)[]) {
+        const stmt = db.prepare(query);
+        if (query.startsWith("SELECT")) return { toArray: () => stmt.all(...params) };
+        stmt.run(...params);
+        return { toArray: () => [] };
+      }
+    } as SampleSql;
+    createSampleTable(sql);
+    const now = Date.UTC(2026,11,12,20,0,20);
+    const cutoff = now - SAMPLE_RETENTION_MS;
+    putSample(sql,"1.2.1:0",cutoff);
+    putSample(sql,"1.2.2:0",cutoff-60000);
+    putSample(sql,"1.2.3:0",cutoff+60000);
+    for (let offset=0;offset<28;offset++) putSample(sql,"1.2."+String(10+offset)+":0",now-offset*60000);
+    putSample(sql,"9.9.9:0",now+1000);
+    putSample(sql,"invalid",now);
+    const first = getSamplePage(sql,now);
+    assert.equal(first.entries.length,12);
+    assert.equal(first.entries[0].pair,"1.2.10:0");
+    assert.ok(first.nextBefore);
+    // A new sample between pages cannot move or duplicate older rows.
+    putSample(sql,"1.3.0:0",now+60000);
+    const second = getSamplePage(sql,now+60000,first.nextBefore??undefined);
+    assert.equal(second.entries.length,12);
+    assert.ok(second.nextBefore);
+    assert.ok(second.entries[0].minute<first.entries[11].minute);
+    const third = getSamplePage(sql,now,second.nextBefore??undefined);
+    assert.equal(third.entries.length,5);
+    assert.equal(third.nextBefore,null);
+    assert.ok(third.entries.every(row=>row.observedAt>cutoff));
+    assert.equal(expireSamples(sql,now),now+60000);
+    const remaining = db.prepare("SELECT COUNT(*) AS count FROM blocktok_version_checks WHERE observed_at <= ?").get(cutoff);
+    assert.equal(remaining?.count,0);
+    assert.equal(nextSampleExpiry(sql),now+60000);
+    assert.equal(expireSamples(sql,now+60000+SAMPLE_RETENTION_MS),null);
+  } finally { db.close(); }
 });

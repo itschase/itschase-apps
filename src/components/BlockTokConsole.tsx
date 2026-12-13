@@ -3,7 +3,7 @@ import { CheckCircle2, Plus, RefreshCw, Trash2, AlertTriangle } from "lucide-rea
 import { api, type BlockTokAdminStatusResponse } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label, Separator } from "@/components/ui/controls";
+import { Label, Separator, Switch } from "@/components/ui/controls";
 import {
   Dialog,
   DialogContent,
@@ -12,14 +12,22 @@ import {
   DialogHeader,
   DialogTitle
 } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { RELEASE_TAG, type Channels } from "@shared/blockTokConfig";
 import { toast } from "sonner";
+import { VersionChecks } from "@/components/VersionChecks";
 
 const PAIR_REGEX = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7}):(0|[1-9]\d{0,7})$/;
 
 export function BlockTokConsole() {
   const [status, setStatus] = React.useState<BlockTokAdminStatusResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [checksRevision, setChecksRevision] = React.useState(0);
+  const [draftChannels, setDraftChannels] = React.useState<Channels>({ stable: "latest", preview: "latest" });
+  const [draftDenied, setDraftDenied] = React.useState<string[]>([]);
   const [draftPairs, setDraftPairs] = React.useState<string[]>([]);
+  const [buildSearch, setBuildSearch] = React.useState("");
+  const [buildFilter, setBuildFilter] = React.useState("all");
   const [newPairInput, setNewPairInput] = React.useState("");
   const [pairError, setPairError] = React.useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
@@ -32,6 +40,8 @@ export function BlockTokConsole() {
       const data = await api.getBlockTokStatus();
       setStatus(data);
       setDraftPairs(data.allowlist);
+      setDraftDenied(data.denied ?? []);
+      if (data.channels) setDraftChannels(data.channels);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to load BlockTok status.");
     } finally {
@@ -53,7 +63,42 @@ export function BlockTokConsole() {
     () => (status?.allowlist ?? []).filter((p) => !draftSet.has(p)),
     [status, draftSet]
   );
-  const hasAllowlistDiff = addedPairs.length > 0 || removedPairs.length > 0;
+  const hasChannelDiff = !!status?.channels && (draftChannels.stable !== status.channels.stable || draftChannels.preview !== status.channels.preview);
+  const invalidTag = (["stable", "preview"] as const).some(name =>
+    !["latest", "off"].includes(draftChannels[name]) && !RELEASE_TAG[name].test(draftChannels[name]));
+  const deniedSet = new Set(status?.denied ?? []);
+  const draftDeniedSet = new Set(draftDenied);
+  const changedDenials = [...new Set([...deniedSet, ...draftDeniedSet])].filter(pair => deniedSet.has(pair) !== draftDeniedSet.has(pair));
+  const hasAllowlistDiff = addedPairs.length > 0 || removedPairs.length > 0 || changedDenials.length > 0;
+
+  const activeStable = status?.latestVersions.stable?.tag_name.slice(1);
+  const activePreview = status?.latestVersions.preview?.tag_name.replace(/^v/, "").replace("-preview.", ":");
+  const latestPair = activeStable ? activeStable + ":0" : null;
+  const isOn = (pair: string, draft: boolean) => {
+    const denied = draft ? draftDeniedSet : deniedSet;
+    const allowed = draft ? draftSet : currentSet;
+    return !denied.has(pair) && (allowed.has(pair) || pair === latestPair);
+  };
+  const catalog = new Set(status?.releasedBuilds ?? []);
+  const visibleBuilds = [...new Set([
+    ...(activeStable ? [activeStable + ":0"] : []), ...(activePreview ? [activePreview] : []),
+    ...(status?.releasedBuilds ?? []), ...(status?.allowlist ?? []), ...draftPairs, ...draftDenied, ...(status?.denied ?? []),
+    ...(status?.auditLog.flatMap(entry => [...entry.before, ...entry.after, ...(entry.beforeDenied ?? []), ...(entry.afterDenied ?? [])]) ?? [])
+  ])].filter(pair => PAIR_REGEX.test(pair)).sort((a,b) => {
+    const latest = activeStable + ":0";
+    if (a === latest || b === latest) return a === latest ? -1 : 1;
+    const av = a.split(/[.:]/).map(Number), bv = b.split(/[.:]/).map(Number);
+    for (let i=0;i<4;i++) if (av[i] !== bv[i]) return i === 3 && (!av[i] || !bv[i])
+      ? av[i] - bv[i] : bv[i] - av[i];
+    return 0;
+  }).filter(pair => {
+    const isStable = pair.endsWith(":0");
+    const version = pair.split(":")[0];
+    const label = isStable ? version+" stable" : version+" preview "+pair.split(":")[1];
+    return (buildFilter === "all" || (buildFilter === "enabled" && isOn(pair,true)) ||
+      (buildFilter === "stable" && isStable) || (buildFilter === "preview" && !isStable)) &&
+      (pair.includes(buildSearch.trim()) || label.includes(buildSearch.trim().toLowerCase()));
+  });
 
   const handleAddPair = (e: React.FormEvent) => {
     e.preventDefault();
@@ -80,11 +125,15 @@ export function BlockTokConsole() {
     if (status?.policyReadOnly) return;
     setSaving(true);
     try {
-      await api.updateBlockTokAllowlist(draftPairs, auditNote);
+      if (status?.managed) {
+        await api.updateBlockTokConfig({
+          expectedRevision: status.revision!, pairs: draftPairs, denied: draftDenied, channels: draftChannels, note: auditNote
+        });
+      } else await api.updateBlockTokAllowlist(draftPairs, auditNote);
       setConfirmOpen(false);
       setAuditNote("");
       await load();
-      toast.success("Isolated allowlist updated with audit entry");
+      toast.success("BlockTok settings saved");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Allowlist update failed.");
     } finally {
@@ -108,16 +157,31 @@ export function BlockTokConsole() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">BlockTok</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Isolated policy workspace, verified release channels, request counts, and delivery status.
+            Choose which builds can upload opted-in diagnostics. Stable updates follow GitHub automatically.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+        <Button variant="outline" size="sm" onClick={() => { void load(); setChecksRevision(n => n + 1); }} disabled={loading}>
           <RefreshCw className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
           Refresh
         </Button>
       </div>
 
       {status.policyReadOnly && <p className="text-sm text-muted-foreground">Read-only. Live log collection settings aren’t editable here yet.</p>}
+      {status.managed && <section className="space-y-4" aria-labelledby="blocktok-links">
+        <h2 id="blocktok-links" className="text-sm font-semibold">Configuration links</h2>
+        <div className="grid gap-3 md:grid-cols-2">
+          {([
+            ["Version check", "/api/blocktok/v1/policy?version=" + (status.latestVersions.stable?.tag_name.slice(1) ?? status.allowlist.find(pair => pair.endsWith(":0"))?.split(":")[0] ?? "0.0.0") + "&preview=0"],
+            ["Preview update feed", "/api/blocktok/v1/update/preview"],
+            ["Diagnostics readiness", "/api/blocktok/v3/diagnostics"],
+            ["GitHub release list", "https://github.com/itschase/BlockTok/releases"]
+          ] as const).map(([label, path]) => <a key={label} href={path} target="_blank" rel="noreferrer"
+            className="block rounded-lg border border-border bg-card px-4 py-3 focus-visible:ring-2 hover:bg-accent">
+            <span className="block text-sm font-medium">{label} <span aria-hidden="true">↗</span></span>
+            <span className="block break-all font-mono text-xs text-muted-foreground">{path}</span>
+          </a>)}
+        </div>
+      </section>}
       {/* Release channels */}
       <section className="space-y-4">
         <h2 className="text-sm font-semibold text-foreground">Verified release channels</h2>
@@ -126,7 +190,7 @@ export function BlockTokConsole() {
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>Stable channel (preview 0)</span>
               <span className="font-mono tabular-nums">
-                {status.latestVersions.stable ? status.latestVersions.stable.tag_name : "Unavailable"}
+                {status.latestVersions.stable ? status.latestVersions.stable.tag_name : status.channels?.stable === "off" ? "Paused" : "Unavailable"}
               </span>
             </div>
             {status.latestVersions.stable ? (
@@ -135,10 +199,10 @@ export function BlockTokConsole() {
                   SHA-256: {status.latestVersions.stable.sha256}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Allowlisted:{" "}
+                  Automatic uploads:{" "}
                   <span className="text-foreground">
-                    {status.allowlist.includes(
-                      `${status.latestVersions.stable.tag_name.replace(/^v/, "")}:0`
+                    {isOn(
+                      `${status.latestVersions.stable.tag_name.replace(/^v/, "")}:0`, false
                     )
                       ? "Eligible"
                       : "Disabled"}
@@ -156,7 +220,7 @@ export function BlockTokConsole() {
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>Preview channel</span>
               <span className="font-mono tabular-nums">
-                {status.latestVersions.preview ? status.latestVersions.preview.tag_name : "None offered"}
+                {status.latestVersions.preview ? status.latestVersions.preview.tag_name : status.channels?.preview === "off" ? "Paused" : "None verified"}
               </span>
             </div>
             {status.latestVersions.preview ? (
@@ -180,38 +244,134 @@ export function BlockTokConsole() {
         </div>
       </section>
 
+      {status.managed && <section className="space-y-4" aria-labelledby="offer-settings">
+        <div>
+          <h2 className="text-sm font-semibold" id="offer-settings">App update settings</h2>
+          <p className="text-xs text-muted-foreground">Stable always uses GitHub’s latest verified stable release. You can manage preview offers separately.</p>
+        </div>
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="space-y-3 rounded-lg border border-border bg-card p-4">
+            <p className="text-xs font-medium">Stable offer</p>
+            <p className="text-sm">Follow GitHub <span className="ml-2 text-xs text-muted-foreground">Automatic</span></p>
+          </div>
+          {(["preview"] as const).map(name => {
+            const setting = draftChannels[name];
+            const mode = setting === "latest" || setting === "off" ? setting : "pin";
+            const bad = mode === "pin" && !RELEASE_TAG[name].test(setting);
+            const field = "blocktok-" + name;
+            return <div key={name} className="space-y-3 rounded-lg border border-border bg-card p-4">
+              <Label id={field + "-label"} htmlFor={field} className="capitalize">{name} offer</Label>
+              <Select value={mode} onValueChange={value => setDraftChannels(prev => ({
+                ...prev, [name]: value === "pin" ? (status.latestVersions[name]?.tag_name ?? "") : value
+              }))}>
+                <SelectTrigger id={field} aria-labelledby={field + "-label"}><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="latest">Follow GitHub</SelectItem>
+                  <SelectItem value="pin">Pin a release</SelectItem>
+                  <SelectItem value="off">Pause updates</SelectItem>
+                </SelectContent>
+              </Select>
+              {mode === "pin" && <div className="space-y-2">
+                <Label htmlFor={field + "-tag"}>GitHub release tag</Label>
+                <Input id={field + "-tag"} maxLength={50} className="font-mono" aria-invalid={bad}
+                  aria-describedby={field + "-hint"} value={setting} onChange={e => {
+                    const value = e.target.value.trim();
+                    setDraftChannels(prev => ({ ...prev, [name]: value }));
+                  }} />
+                <p id={field + "-hint"} className={bad ? "text-xs text-red-300" : "text-xs text-muted-foreground"}>
+                  Format: v2.0.0-preview.1
+                </p>
+              </div>}
+            </div>;
+          })}
+        </div>
+      </section>}
+
       <Separator />
 
-      {/* Allowlist editor with before/after diff */}
+      {/* Automatic diagnostics editor with before/after diff */}
       <section className="space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h2 className="text-sm font-semibold text-foreground">
-              Automatic session logging allowlist (isolated)
+              Automatic diagnostic uploads
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Exact <span className="font-mono">version:preview</span> pairs permitted for automatic session intake in this preview workspace. Production Worker secrets remain untouched.
+              The latest stable build is on by default. Switch off any build to override that default. Users still have to opt in; manual reports are unaffected.
             </p>
           </div>
-          {hasAllowlistDiff && (
+          {(hasAllowlistDiff || hasChannelDiff) && (
             <div className="flex items-center gap-2">
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => {
                   setDraftPairs(status.allowlist);
+                  setDraftDenied(status.denied ?? []);
+                  if (status.channels) setDraftChannels(status.channels);
                   setPairError(null);
                 }}
               >
                 Reset
               </Button>
-              <Button size="sm" onClick={() => setConfirmOpen(true)}>
-                Review diff & apply
+              <Button size="sm" disabled={invalidTag} onClick={() => setConfirmOpen(true)}>
+                Review and save
               </Button>
             </div>
           )}
         </div>
 
+        {status.managed ? <>
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <div className="flex-1">
+              <Label htmlFor="release-search" className="sr-only">Search builds</Label>
+              <Input id="release-search" placeholder="Search versions" value={buildSearch} onChange={e => setBuildSearch(e.target.value)} />
+            </div>
+            <Select value={buildFilter} onValueChange={setBuildFilter}>
+              <SelectTrigger aria-label="Filter builds" className="sm:w-40"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All builds</SelectItem>
+                <SelectItem value="stable">Stable</SelectItem>
+                <SelectItem value="preview">Preview</SelectItem>
+                <SelectItem value="enabled">Uploads on</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          {status.releasedBuilds === null && <p role="status" className="text-xs text-muted-foreground">GitHub’s release list is temporarily unavailable. Known builds still work.</p>}
+          {visibleBuilds.length === 0 ? <p className="rounded-lg border border-border p-4 text-sm text-muted-foreground">No builds match.</p> :
+            <ul className="divide-y divide-border rounded-lg border border-border bg-card">
+              {visibleBuilds.map(pair => {
+                const [version, preview] = pair.split(":");
+                const latest = pair === activeStable + ":0";
+                const checked = isOn(pair,true);
+                const dirty = checked !== isOn(pair,false) || draftDeniedSet.has(pair) !== deniedSet.has(pair);
+                const limit = !checked && !latest && draftPairs.length >= 32;
+                const channel = preview === "0" ? "Stable" : "Preview " + preview;
+                return <li key={pair} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                  <div>
+                    <p className="flex items-center gap-2">
+                      <span className="font-mono text-sm">{version}</span>
+                      {latest && <span className="rounded bg-accent px-2 py-0.5 text-[11px]">Latest stable</span>}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">{channel}{!catalog.has(pair) && !latest ? " · Known build" : ""}{dirty ? " · Unsaved" : ""}</p>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs">
+                    <span className="text-muted-foreground">{limit ? "Limit reached" : latest && checked && !draftSet.has(pair) ? "On by default" : checked ? "On" : "Off"}</span>
+                    <Switch aria-label={"Automatic uploads for " + version + " " + channel} checked={checked}
+                      disabled={saving || status.policyReadOnly || limit} onCheckedChange={next => {
+                        if (!next && draftDenied.length >= 128 && !draftDeniedSet.has(pair)) {
+                          toast.error("This policy already has 128 explicit off overrides.");
+                          return;
+                        }
+                        setDraftPairs(prev => next && !latest ? [...new Set([...prev,pair])].sort() : prev.filter(p => p !== pair));
+                        setDraftDenied(prev => next ? prev.filter(p => p !== pair)
+                          : [...new Set([...prev,pair])].sort());
+                      }} />
+                  </div>
+                </li>;
+              })}
+            </ul>}
+        </> : <>
         <form onSubmit={handleAddPair} className="flex flex-col sm:flex-row gap-3 max-w-md">
           <div className="flex-1 space-y-1.5">
             <Label htmlFor="add-pair-input" className="sr-only">
@@ -260,6 +420,7 @@ export function BlockTokConsole() {
           </div>
         )}
 
+        </>}
         {removedPairs.length > 0 && (
           <p className="text-xs text-amber-400">
             Pending removal: <span className="font-mono">{removedPairs.join(", ")}</span>
@@ -269,8 +430,10 @@ export function BlockTokConsole() {
 
       <Separator />
 
-      {/* Privacy-preserving request counts & recent version checks */}
-      <section className="space-y-4">
+      {status.managed && <VersionChecks key={checksRevision} />}
+
+      {/* Local-only request counts */}
+      {!status.managed && <section className="space-y-4">
         <div>
           <h2 className="text-sm font-semibold text-foreground">Request counts & recent version checks</h2>
           <p className="mt-1 text-xs text-muted-foreground">
@@ -333,13 +496,13 @@ export function BlockTokConsole() {
             </table>
           </div>
         )}
-      </section>
+      </section>}
 
       <Separator />
 
       {/* Diagnostic delivery & parity status */}
       <section className="space-y-4">
-        <h2 className="text-sm font-semibold text-foreground">Diagnostic delivery & parity status</h2>
+        <h2 className="text-sm font-semibold text-foreground">Diagnostics receiver</h2>
         <div className="rounded-lg border border-border bg-card p-5 space-y-4 text-xs">
           <div className="grid gap-3 sm:grid-cols-2">
             {[
@@ -366,15 +529,15 @@ export function BlockTokConsole() {
               </div>
             ))}
           </div>
-          <p className="text-muted-foreground">{status.parityNote}</p>
+          {!status.managed && <p className="text-muted-foreground">{status.parityNote}</p>}
         </div>
       </section>
 
       {/* Audit log */}
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold text-foreground">Allowlist audit log</h2>
+        <h2 className="text-sm font-semibold text-foreground">Configuration history</h2>
         {status.auditLog.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No allowlist changes recorded in this session.</p>
+          <p className="text-xs text-muted-foreground">No settings changes recorded.</p>
         ) : (
           <div className="space-y-2">
             {status.auditLog.map((entry) => (
@@ -390,6 +553,13 @@ export function BlockTokConsole() {
                   {entry.added.length > 0 ? ` · + ${entry.added.join(", ")}` : ""}
                   {entry.removed.length > 0 ? ` · - ${entry.removed.join(", ")}` : ""}
                 </p>
+                {entry.afterDenied && [...new Set([...(entry.beforeDenied ?? []), ...entry.afterDenied])].filter(pair =>
+                  (entry.beforeDenied ?? []).includes(pair) !== entry.afterDenied!.includes(pair)).map(pair =>
+                  <p key={pair} className="font-mono">{pair}: {entry.afterDenied!.includes(pair) ? "Off override set" : "Off override removed"}</p>)}
+                {entry.beforeChannels && entry.afterChannels && (["stable", "preview"] as const).map(name =>
+                  entry.beforeChannels![name] !== entry.afterChannels![name] && <p key={name} className="font-mono">
+                    {name}: {entry.beforeChannels![name]} → {entry.afterChannels![name]}
+                  </p>)}
               </div>
             ))}
           </div>
@@ -400,9 +570,9 @@ export function BlockTokConsole() {
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Confirm allowlist change</DialogTitle>
+            <DialogTitle>Confirm BlockTok settings</DialogTitle>
             <DialogDescription>
-              Review the exact before/after diff before updating the isolated policy allowlist.
+              Review the changes before applying them to version checks and automatic uploads.
             </DialogDescription>
           </DialogHeader>
           <div className="mt-4 space-y-4 text-xs">
@@ -419,6 +589,13 @@ export function BlockTokConsole() {
                   {draftPairs.length ? draftPairs.join(", ") : "(empty)"}
                 </span>
               </p>
+              {status.channels && (["stable", "preview"] as const).map(name =>
+                status.channels![name] !== draftChannels[name] && <p key={name} className="break-all">
+                  {name}: {status.channels![name]} → {draftChannels[name]}
+                </p>)}
+              {changedDenials.map(pair => <p key={pair}>
+                {pair}: {draftDeniedSet.has(pair) ? "automatic uploads explicitly off" : "off override removed"}
+              </p>)}
               {addedPairs.length > 0 && (
                 <p className="text-emerald-400">+ Added: {addedPairs.join(", ")}</p>
               )}
@@ -431,7 +608,8 @@ export function BlockTokConsole() {
               <Label htmlFor="allowlist-audit-note">Audit note</Label>
               <Input
                 id="allowlist-audit-note"
-                placeholder="Reason for allowlist change..."
+                placeholder="Reason for the change (optional)"
+                maxLength={300}
                 value={auditNote}
                 onChange={(e) => setAuditNote(e.target.value)}
               />

@@ -61,7 +61,7 @@ export class DiscordBotService {
   private readonly getToken: () => string | undefined;
 
   constructor(options?: { fetcher?: typeof fetch; getToken?: () => string | undefined }) {
-    this.fetcher = options?.fetcher ?? fetch;
+    this.fetcher = options?.fetcher ?? ((input, init) => globalThis.fetch(input, init));
     this.getToken = options?.getToken ?? (() => process.env["DISCORD_BOT_TOKEN"]?.trim());
   }
 

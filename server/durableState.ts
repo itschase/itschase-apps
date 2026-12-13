@@ -1,9 +1,14 @@
+import { migratedPolicy, validWrite, type PolicyState } from "../shared/blockTokConfig";
+import { createSampleTable, expireSamples, getSamplePage, nextSampleExpiry, putSample, SAMPLE_RETENTION_MS, type SampleSql } from "./blockTokSamples";
 import type { AuthStore } from "../server";
 import { createCmsStore, CmsConflictError, CmsNotFoundError, CmsValidationError, type CmsStore, type MediaAsset } from "./cmsStore";
 import { createOAuthState, consumeOAuthState, createSession, getSession, type PendingStateEntry, type SessionEntry } from "./oauthHelpers";
 import type { PageDocument } from "../shared/cmsTypes";
 
 export interface StateStorage {
+  sql: SampleSql;
+  getAlarm(): Promise<number | null>;
+  setAlarm(scheduledTime: number): Promise<void>;
   kv: {
     get<T>(key: string): T | undefined;
     put<T>(key: string, value: T): void;
@@ -42,7 +47,79 @@ function writeBytes(storage: StateStorage, prefix: string, bytes: Uint8Array, pr
 }
 
 export class DurableSiteState {
-  constructor(private readonly storage: StateStorage) {}
+  private lastRecordedMinute = -1;
+  constructor(private readonly storage: StateStorage) {
+    const { sql, kv } = storage;
+    storage.transactionSync(() => {
+      createSampleTable(sql);
+      if (kv.get("blocktok:check-migrated:v2")) return;
+      const now = Date.now();
+      for (const [key, sample] of kv.list<{ minute: number; pair: string }>({ prefix: "blocktok:check:" })) {
+        const seen = sample.minute * 60_000;
+        if (Number.isSafeInteger(seen) && seen <= now && seen > now - SAMPLE_RETENTION_MS) putSample(sql, sample.pair, seen);
+        kv.delete(key);
+      }
+      kv.put("blocktok:check-migrated:v2", true);
+    });
+  }
+
+  blockTokPolicy(seed: unknown, write?: unknown, actorId?: string) {
+    return this.storage.transactionSync(() => {
+      const kv = this.storage.kv;
+      const key = "blocktok:policy:v1";
+      let state = kv.get<PolicyState>(key);
+      if (!state) {
+        state = migratedPolicy(seed);
+        kv.put(key, state);
+      }
+
+      if (write === undefined) return { state };
+      if (!actorId || !validWrite(write)) return { error: "invalid_config" as const };
+      const before = state.policy;
+      if (write.expectedRevision !== before.revision) return { error: "stale_config" as const };
+      const after = { revision: before.revision + 1, allowlist: [...write.pairs].sort(),
+        denied: [...(write.denied ?? before.denied ?? [])].sort(), channels: write.channels };
+      if (after.denied.some(pair => after.allowlist.includes(pair))) return { error: "invalid_config" as const };
+      const entry = {
+        id: crypto.randomUUID(), timestamp: new Date().toISOString(), actorId, note: write.note.trim(),
+        before: before.allowlist, after: after.allowlist,
+        added: after.allowlist.filter(pair => !before.allowlist.includes(pair)),
+        removed: before.allowlist.filter(pair => !after.allowlist.includes(pair)),
+        beforeDenied: before.denied ?? [], afterDenied: after.denied,
+        beforeChannels: before.channels, afterChannels: after.channels
+      };
+      const next = { policy: after, auditLog: [entry, ...state.auditLog].slice(0, 32) };
+      kv.put(key, next);
+      return { state: next, auditEntry: entry };
+    });
+  }
+
+  private async ensureSampleAlarm() {
+    const next = nextSampleExpiry(this.storage.sql);
+    if (next === null) return;
+    const scheduled = await this.storage.getAlarm();
+    if (scheduled === null || scheduled > next) await this.storage.setAlarm(Math.max(Date.now() + 1, next));
+  }
+
+  async recordSample(pair: string) {
+    const now = Date.now();
+    const minute = Math.floor(now / 60_000);
+    if (minute === this.lastRecordedMinute) return;
+    putSample(this.storage.sql, pair, now);
+    await this.ensureSampleAlarm();
+    this.lastRecordedMinute = minute;
+  }
+
+  async blockTokSamples(before?: number) {
+    await this.ensureSampleAlarm();
+    return getSamplePage(this.storage.sql, Date.now(), before);
+  }
+
+  async expireBlockTokSamples() {
+    const now = Date.now();
+    const next = expireSamples(this.storage.sql, now);
+    if (next !== null) await this.storage.setAlarm(Math.max(now + 1, next));
+  }
 
   cms(method: keyof CmsStore, args: unknown[]): Result {
     if (!CMS_METHODS.has(method)) throw new Error("Unknown CMS operation");

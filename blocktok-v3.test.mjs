@@ -23,10 +23,18 @@ function installFixture(t) {
   const issues = [];
   const comments = [];
   const state = new Map();
-  let lose, deny, limit, inaccurate;
+  let lose, deny, limit, inaccurate, latest;
   let now = Date.now();
   t.mock.method(Date,"now",()=>now);
   t.mock.method(globalThis,"fetch",async (route,init) => {
+    if(route.endsWith("/releases/latest") && latest) {
+      assert.equal(new Headers(init.headers).get("Authorization"),"Bearer "+env.GITHUB_ISSUE_CREATE_TOKEN);
+      const root="https://github.com/itschase/BlockTok/releases";
+      return Response.json({tag_name:latest,html_url:root+"/tag/"+latest,draft:false,prerelease:false,
+        assets:["BlockTok.dylib","SHA256.txt"].map(name=>({name,size:50,state:"uploaded",
+          digest:"sha256:"+"a".repeat(64),browser_download_url:root+"/download/"+latest+"/"+name}))
+      });
+    }
     const collection=route.includes("/comments")?comments:issues;
     if (init.method==="GET") return Response.json(collection);
     if (deny===collection) {
@@ -69,7 +77,7 @@ function installFixture(t) {
         "BlockTok-Batch":"1","BlockTok-Report-Visibility":"public-github-v3",...headers}
     }),env);
   }
-  return { issues, comments, submit, lose:which=>{lose=which;}, deny:which=>{deny=which;}, limit:key=>{limit=key;},
+  return { env, issues, comments, submit, setLatest:tag=>{latest=tag;}, lose:which=>{lose=which;}, deny:which=>{deny=which;}, limit:key=>{limit=key;},
     inaccurate:which=>{inaccurate=which;}, advance:seconds=>{now+=seconds*1000;} };
 }
 
@@ -210,4 +218,55 @@ test("1.2.75 numeric attachment flags work for both explicit and opted-in automa
     next.events[0][6].nodes[0][6] = invalid;
     assert.equal((await f.submit(next)).status,400);
   }
+});
+
+test("1.2.76 accepts only numeric 0/1 attachment flags in manual and automatic uploads", async t => {
+  const f = installFixture(t);
+  f.env.BLOCKTOK_AUTO_LOG_BUILDS += ",1.2.76:0";
+  const payload = report([[21,"structure","observed",5,[],2,{
+    kind:"ui",surface:"live",coverage:"delta",nodes:[
+      ["add","ExampleControl","ExampleContainer","control","center","visible",1],
+      ["remove","ExamplePlayer","ExampleContainer","player","center","unknown",0]
+    ]
+  }]]);
+  payload.blocktok = "1.2.76";
+  const auto = {"BlockTok-Report-Visibility":"public-session-v3","BlockTok-Preview":"0",
+    "BlockTok-Consent":"granted","BlockTok-Submission":"967069c3-c497-4895-b893-0b2135a0de7c"};
+  assert.equal((await f.submit(payload)).status,201);
+  assert.equal((await f.submit(payload,auto)).status,201);
+  for (const flag of ["0","1",2,-1,null,{}]) {
+    const invalid = structuredClone(payload);
+    invalid.events[0][6].nodes[0][6] = flag;
+    assert.equal((await f.submit(invalid)).status,400);
+    assert.equal((await f.submit(invalid,auto)).status,400);
+  }
+});
+
+test("managed policy overrides legacy allowlist on opted-in session uploads without altering manual reports", async t => {
+  const { env, submit, issues, setLatest } = installFixture(t);
+  const session = report([[21,"search","eligible",5,[],2,null]]);
+  const headers = {
+    "BlockTok-Report-Visibility": "public-session-v3", "BlockTok-Consent": "granted", "BlockTok-Preview":"0"
+  };
+  env.BLOCKTOK_MANAGED_POLICY = { allowlist:[],channels:{stable:"latest",preview:"latest"} };
+  let response = await submit(session,headers);
+  assert.equal(response.status,503);
+  assert.deepEqual(await response.json(),{error:"policy_unavailable"});
+  setLatest("v1.2.74");
+  response = await submit(session,headers);
+  assert.equal(response.status,403);
+  assert.equal((await response.json()).error,"automatic_logging_disabled");
+  assert.equal(issues.length,0);
+  response = await submit(report());
+  assert.equal(response.status,201);
+  setLatest("v1.2.73");
+  env.BLOCKTOK_MANAGED_POLICY.denied = ["1.2.73:0"];
+  response = await submit(session,headers);
+  assert.equal(response.status,403);
+  env.BLOCKTOK_MANAGED_POLICY.denied = [];
+  response = await submit(session,{...headers,"BlockTok-Consent":"denied"});
+  assert.equal(response.status,403);
+  response = await submit(session,headers);
+  assert.equal(response.status,201);
+  assert.equal(issues.length,2);
 });

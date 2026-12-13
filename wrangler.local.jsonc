@@ -14,10 +14,11 @@
   },
   "durable_objects": {
     "bindings": [
+      {"name":"BUILD_NOTIFICATIONS","class_name":"BuildNotifications"},
       { "name": "APPS_SITE_STATE", "class_name": "AppsSiteState" },
       { "name": "BLOCKTOK_REPORT_PUBLISHER", "class_name": "BlockTokReportPublisher" }
     ]
   },
-  "migrations": [{ "tag": "staging-v1", "new_sqlite_classes": ["AppsSiteState", "BlockTokReportPublisher"] }],
+  "migrations": [{ "tag": "staging-v1", "new_sqlite_classes": ["BuildNotifications","AppsSiteState", "BlockTokReportPublisher"] }],
   "vars": { "APP_URL": "http://localhost:8787", "BLOCKTOK_AUTO_LOG_BUILDS": "" }
 }

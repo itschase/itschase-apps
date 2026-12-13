@@ -1,0 +1,8 @@
+# Changelog
+
+## 2026-12-13
+
+- Centralized Cloudflare build notifications for Apps, EmoteDepot, Everfall Limited Watcher and Intendant. The Apps Worker handles all four queues and all four build states, including starts and cancellations for EmoteDepot.
+- Added Discord server and channel selection, bot-managed webhook creation and reuse, owner-only URL access, custom identities, shared templates, event routing and delivery history. The editor keeps unsaved notifier changes when a webhook is saved.
+- Added production queue bindings, branch-specific deployment instructions and integration tests for message updates, retries, credential isolation and channel selection.
+- Preserved the deployed BlockTok version controls, bounded version-check history and receiver behavior in the production source so automatic builds retain those features.

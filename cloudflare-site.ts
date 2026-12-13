@@ -3,11 +3,37 @@ import { httpServerHandler } from "cloudflare:node";
 import type { DurableObjectNamespace, DurableObjectState, ExecutionContext } from "@cloudflare/workers-types";
 import { createApp } from "./server";
 import { createStateClients, DurableSiteState, type StateStorage } from "./server/durableState";
-import receiver from "./worker.mjs";
+import receiver, { getManagedRelease, listReleasedBuilds } from "./worker.mjs";
+import { BUILD_PAIR, type Channels } from "./shared/blockTokConfig";
 export { BlockTokReportPublisher } from "./runtime.mjs";
 
+import { NotifierStore } from "./server/notify";
+import type { MessageBatch } from "@cloudflare/workers-types";
+export class BuildNotifications extends DurableObject {
+  private store: NotifierStore;
+  constructor(ctx:DurableObjectState, bindings:SiteEnv){
+    super(ctx,bindings);
+    this.store=new NotifierStore(ctx.storage.sql,bindings.NOTIFIER_KEY,bindings.NOTIFIER_ACCOUNT,when=>ctx.storage.setAlarm(when),bindings.DISCORD_BOT_TOKEN);
+  }
+  admin(action:string,body:unknown,actor:string){return this.store.admin(action,body,actor)}
+  receive(queue:string,event:unknown){return this.store.receive(queue,event)}
+  alarm(){return this.store.expire()}
+}
+function notifications(env:SiteEnv){return env.BUILD_NOTIFICATIONS.getByName("builds-v1") as unknown as BuildNotifications}
 interface SiteEnv {
+  BUILD_NOTIFICATIONS: DurableObjectNamespace;
+  NOTIFIER_KEY:string;
+  NOTIFIER_ACCOUNT:string;
+  DISCORD_BOT_TOKEN:string;
   APPS_SITE_STATE: DurableObjectNamespace;
+  APP_URL?: string;
+  REPORTS?: unknown;
+  REPORT_LIMIT?: unknown;
+  BLOCKTOK_REPORT_PUBLISHER?: unknown;
+  GITHUB_ISSUE_CREATE_TOKEN?: string;
+  REVIEW_KEY?: string;
+  PRIVATE_TICKET_KEY?: string;
+  ISSUE_QUEUE_KEY?: string;
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
 export class AppsSiteState extends DurableObject {
@@ -16,13 +42,60 @@ export class AppsSiteState extends DurableObject {
     super(ctx, bindings);
     this.site = new DurableSiteState(ctx.storage as StateStorage);
   }
+  blockTokSamples(before?: number) { return this.site.blockTokSamples(before); }
+  recordSample(pair: string) { return this.site.recordSample(pair); }
+  alarm() { return this.site.expireBlockTokSamples(); }
+  blockTokPolicy(...args: Parameters<DurableSiteState["blockTokPolicy"]>) { return this.site.blockTokPolicy(...args); }
   cms(...args: Parameters<DurableSiteState["cms"]>) { return this.site.cms(...args); }
   auth(...args: Parameters<DurableSiteState["auth"]>) { return this.site.auth(...args); }
 }
 
 const bindings = env as unknown as SiteEnv;
-const dependencies = createStateClients(() => bindings.APPS_SITE_STATE.getByName("site-v1") as unknown as import("./server/durableState").SiteStateRemote);
-const app = createApp({ ...dependencies, useLocalReceiver: false, blockTokConsoleReadOnly: true });
+type ManagedRemote = {
+  blockTokSamples(before?: number): ReturnType<DurableSiteState["blockTokSamples"]>;
+  recordSample(pair: string): Promise<void>;
+  blockTokPolicy(...args: Parameters<DurableSiteState["blockTokPolicy"]>):
+    Promise<ReturnType<DurableSiteState["blockTokPolicy"]>>;
+};
+const state = (env: SiteEnv) => env.APPS_SITE_STATE.getByName("site-v1") as unknown as
+  import("./server/durableState").SiteStateRemote & ManagedRemote;
+const dependencies = createStateClients(() => state(bindings));
+async function getPolicy(bindings: SiteEnv) {
+  const result = await state(bindings).blockTokPolicy(undefined);
+  if ("error" in result || !result.state) throw new Error("Policy unavailable");
+  return result.state;
+}
+const app = createApp({
+  notifications:(...args)=>notifications(bindings).admin(...args),
+  ...dependencies, useLocalReceiver: false,
+  managedBlockTok: {
+    get: () => getPolicy(bindings),
+    samples: (before) => state(bindings).blockTokSamples(before),
+    builds: (request) => listReleasedBuilds(new Request(bindings.APP_URL || request.url)),
+    save: async (write, actorId) => {
+      const result = await state(bindings).blockTokPolicy(undefined, write, actorId);
+      if ("error" in result && result.error) return { error: result.error };
+      if (!result.state || !result.auditEntry) throw new Error("Policy not saved");
+      return { state: result.state, auditEntry: result.auditEntry };
+    },
+    resolve: async (request: Request, channels: Channels) => {
+      // The public feed and editor use identical cache keys even when the
+      // Express adapter sees an internal hostname or non-HTTPS transport.
+      request = new Request(bindings.APP_URL || request.url);
+      const [stable, preview] = await Promise.all([
+        getManagedRelease(request, undefined, channels.stable, "stable", bindings.GITHUB_ISSUE_CREATE_TOKEN),
+        getManagedRelease(request, undefined, channels.preview, "preview")
+      ]);
+      return { stable, preview, checkedAt: new Date().toISOString() };
+    },
+    bindings: () => ({
+      reportsKv: !!bindings.REPORTS, rateLimiter: !!bindings.REPORT_LIMIT,
+      durablePublisher: !!bindings.BLOCKTOK_REPORT_PUBLISHER, githubTokenConfigured: !!bindings.GITHUB_ISSUE_CREATE_TOKEN,
+      reviewKeyConfigured: !!bindings.REVIEW_KEY, privateTicketKeyConfigured: !!bindings.PRIVATE_TICKET_KEY,
+      issueQueueKeyConfigured: !!bindings.ISSUE_QUEUE_KEY
+    })
+  }
+});
 app.disable("x-powered-by");
 app.listen(3000);
 const expressHandler = httpServerHandler({ port: 3000 });
@@ -35,11 +108,39 @@ function isBackend(path: string) {
   return path === "/api" || path.startsWith("/api/") || path === "/auth" || path.startsWith("/auth/");
 }
 export default {
+  async queue(batch:MessageBatch,env:SiteEnv){
+    for(const message of batch.messages){
+      try{
+        const delaySeconds=await notifications(env).receive(batch.queue,message.body);
+        if(delaySeconds)message.retry({delaySeconds});else message.ack();
+      }catch{message.retry({delaySeconds:30})}
+    }
+  },
   async fetch(request: Request, bindings: SiteEnv, ctx: ExecutionContext): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (isReceiver(path)) {
-      // Pass the original request and native bindings through unmodified.
-      return receiver.fetch(request, bindings, ctx);
+      // Manual uploads and readiness do not depend on policy storage. Only routes
+      // making an automatic-collection or update decision consult it.
+      const needsPolicy =
+        (request.method === "GET" && ["/api/blocktok/v1/policy", "/api/blocktok/v1/update/preview"].includes(path))
+        || (request.method === "POST" && path === "/api/blocktok/v3/diagnostics"
+          && request.headers.get("BlockTok-Report-Visibility") === "public-session-v3")
+        || (["POST", "PATCH"].includes(request.method) && path === "/api/blocktok/v1/session");
+      if (!needsPolicy) return receiver.fetch(request, bindings, ctx);
+      try {
+        const policyQuery = path === "/api/blocktok/v1/policy";
+        const params = new URL(request.url).searchParams;
+        const pair = (params.get("version") ?? "") + ":" + (params.get("preview") ?? "");
+        if (policyQuery && ([...params].length !== 2 || params.getAll("version").length !== 1
+          || params.getAll("preview").length !== 1 || !BUILD_PAIR.test(pair))) {
+          return receiver.fetch(request, bindings, ctx);
+        }
+        const { policy } = await getPolicy(bindings);
+        if (policyQuery) ctx.waitUntil(state(bindings).recordSample(pair).catch(() => {}));
+        return receiver.fetch(request, Object.assign(Object.create(bindings), { BLOCKTOK_MANAGED_POLICY: policy }), ctx, policy.channels.preview);
+      } catch {
+        return Response.json({ error: "policy_unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+      }
     }
     if (isBackend(path)) {
       const res = await expressHandler.fetch(request, bindings, ctx);

@@ -388,6 +388,40 @@ test("policy returns only verified update metadata for its channel",async t=>{
   assert.equal(await get(0),null);
 });
 
+test("a managed stable release is eligible by default, while explicit off wins", async t=>{
+  const tag="v2.4.9";
+  const preview=testPreview("v2.4.9-preview.1");
+  const release={...preview,tag_name:tag,prerelease:false,
+    html_url:preview.html_url.replace("v2.4.9-preview.1",tag),
+    assets:preview.assets.map(asset=>({...asset,browser_download_url:asset.browser_download_url.replace("v2.4.9-preview.1",tag)}))};
+  let lookupOk=true;
+  t.mock.method(globalThis,"fetch",async (url, init)=>{
+    assert.equal(url,"https://api.github.com/repos/itschase/BlockTok/releases/latest");
+    assert.equal(init.redirect,"manual");
+    assert.equal(new Headers(init.headers).get("Authorization"),"Bearer test-repo-token");
+    assert.equal(new Headers(init.headers).has("Cookie"),false);
+    return lookupOk?Response.json(release):new Response(null,{status:429});
+  });
+  const policy={allowlist:["1.2.72:0"],denied:[],channels:{stable:"latest",preview:"off"}};
+  const query=(version,preview=0)=>worker.fetch(new Request("https://example.test/api/blocktok/v1/policy?version="+version+"&preview="+preview,{headers:{Authorization:"Bearer ignored",Cookie:"ignored=1"}}),{BLOCKTOK_MANAGED_POLICY:policy,GITHUB_ISSUE_CREATE_TOKEN:"test-repo-token"},{});
+  const get=async(...args)=>(await query(...args)).json();
+  assert.equal((await get("2.4.9")).collectLogs,true);
+  assert.equal((await get("2.4.9",1)).collectLogs,false);
+  assert.equal((await get("1.2.72")).collectLogs,true);
+  policy.denied=["2.4.9:0"];
+  const blocked=await get("2.4.9");
+  assert.equal(blocked.update.tag_name,tag);
+  assert.equal(blocked.collectLogs,false);
+  policy.denied=[];
+  lookupOk=false;
+  const unavailable=await query("2.4.9");
+  assert.equal(unavailable.status,503);
+  assert.equal(unavailable.headers.get("Retry-After"),"30");
+  assert.deepEqual(await unavailable.json(),{error:"policy_unavailable"});
+  assert.equal((await get("1.2.72")).collectLogs,true);
+  policy.denied=["2.4.9:0"];
+  assert.equal((await get("2.4.9")).collectLogs,false);
+});
 test("sessions reject disabled and legacy builds before durable storage or issue creation",async t=>{
   const env={BLOCKTOK_AUTO_LOG_BUILDS:"1.2.72:0",GITHUB_ISSUE_CREATE_TOKEN:"synthetic-token",REPORT_LIMIT:{limit:async()=>({success:true})},
     get REPORTS(){throw new Error("disabled request must never touch storage");}};

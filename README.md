@@ -38,7 +38,7 @@ Existing clients omit this header and their report is not published.
 
 `GET /api/blocktok/v1/policy?version=1.2.51&preview=2` checks an exact client build. Use preview `0` for the stable channel. The no-store JSON contains `schema` (1), the queried `version` and numeric `preview`, boolean `collectLogs`, and `update`. Update metadata is independently verified for the requested channel; `null` means none was offered or verified. Clients compare the update against their installed build. The query requires no account, device, or session identifiers.
 
-`BLOCKTOK_AUTO_LOG_BUILDS` is a plain-text Worker variable containing a comma-separated list of exact `version:preview` pairs. Example: `1.2.72:0` allows only BlockTok 1.2.72 stable. An unset or empty variable disables all automatic session logging. Invalid entries disable the entire list. This permission does not replace the user's separate opt-in.
+`BLOCKTOK_AUTO_LOG_BUILDS` is a plain-text Worker variable containing a comma-separated list of exact `version:preview` pairs. Example: `1.2.72:0` allows only BlockTok 1.2.72 stable. On the Apps Worker, this variable is only a one-time migration input; afterward edit the dashboard. For standalone receiver deployments, an unset or empty variable disables automatic session logging. Invalid entries disable the entire list. This permission does not replace the user's separate opt-in.
 
 Automatic session intake (`POST` and `PATCH /api/blocktok/v1/session`) requires the numeric `BlockTok-Preview` header and an allowlisted `blocktok` version in the report. Disabled or legacy builds cannot create or append automatic issue data, but the Worker cannot change how already-installed software collects logs locally. Manual reports and the existing preview feed are unchanged.
 
@@ -89,11 +89,37 @@ That config uses declarative `exports`, preserving the existing
 `BlockTokReportPublisher` class and adding a separate SQLite
 `AppsSiteState` for the editor. Do not convert production back to
 `migrations` or remove either export. Protect existing receiver bindings,
-secret values and the environment-managed `BLOCKTOK_AUTO_LOG_BUILDS`.
-The policy console is read-only on Cloudflare until a separate control
-migration; it cannot overwrite that production variable.
+secret values. On first access, the existing allowlist is imported once from
+`BLOCKTOK_AUTO_LOG_BUILDS` into `AppsSiteState`. Leave that variable in
+place during migration and while the previous Worker remains a rollback
+target. After import it has no effect on the running dashboard-backed policy.
+If state is unavailable, the policy endpoint and automatic session intake
+fail closed; manual reports do not depend on policy storage.
+
+### BlockTok configuration
+
+Open [Admin → BlockTok](https://apps.itschase.workers.dev/admin/blocktok).
+Stable always follows the latest verified GitHub stable release. Preview can
+follow GitHub, pin a verified preview tag, or pause update offers. Pinned
+previews must have the expected uploaded assets and digests. No GitHub
+release or tag is created or changed.
+
+The latest verified stable build is eligible for automatic diagnostics by
+default unless explicitly switched off. Previously enabled builds stay on
+until disabled. The portal shows recent GitHub releases and known builds;
+use the per-build switches instead of typing version pairs. The policy check
+and intake use the same eligibility rules, and device opt-in is still required. Edit, review the diff, and save;
+a stale copy cannot overwrite another saved change. The editor also links to
+the public version check, preview feed, diagnostics readiness, and release
+index. The activity panel shows one non-identifying version-check sample
+per minute for the last 24 hours, not exact traffic counts. Use Newer/Older to browse. Samples expire automatically after 24 hours. Clients that query
+GitHub directly are not affected by the dashboard's update settings.
 
 After deploy, verify public homepage/assets, private admin route denial,
 receiver publication readiness and the 1.2.75 policy and consent checks.
-Retain the prior Worker version for recovery. Do not delete either
-Durable Object namespace.
+Retain the prior Worker version for recovery. Preserve all three Durable Object namespaces.
+
+### Cloudflare Build Notifiers
+
+[Configure Discord delivery](BUILD-NOTIFIERS.md) for all four Workers Builds event types.
+Use the production/apps branch for automated Apps deployments. Preserve the four queue consumers in wrangler.production.jsonc.

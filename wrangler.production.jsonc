@@ -9,6 +9,12 @@
   "workers_dev": true,
   "preview_urls": false,
   "keep_vars": true,
+  "queues":{"consumers":[
+    {"queue":"apps-build-alerts","max_batch_size":1,"max_batch_timeout":1,"max_retries":5,"retry_delay":30,"max_concurrency":1},
+    {"queue":"emotedepot-build-alerts","max_batch_size":1,"max_batch_timeout":1,"max_retries":5,"retry_delay":30,"max_concurrency":1},
+    {"queue":"everfall-build-alerts","max_batch_size":1,"max_batch_timeout":1,"max_retries":5,"retry_delay":30,"max_concurrency":1},
+    {"queue":"intendant-build-alerts","max_batch_size":1,"max_batch_timeout":1,"max_retries":5,"retry_delay":30,"max_concurrency":1}
+  ]},
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
@@ -17,6 +23,7 @@
   },
   "durable_objects": {
     "bindings": [
+      {"name":"BUILD_NOTIFICATIONS","class_name":"BuildNotifications"},
       {
         "name": "APPS_SITE_STATE",
         "class_name": "AppsSiteState"
@@ -47,6 +54,7 @@
     "APP_URL": "https://apps.itschase.workers.dev"
   },
   "exports": {
+    "BuildNotifications":{"type":"durable-object","storage":"sqlite"},
     "BlockTokReportPublisher": {
       "type": "durable-object",
       "storage": "sqlite"

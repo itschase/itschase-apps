@@ -134,7 +134,17 @@ const POLICY_VERSION=/^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
 const POLICY_PREVIEW=/^(0|[1-9]\d{0,7})$/;
 const DEFAULT_AUTO_LOG_BUILDS="";
 
-function autoLogAllowed(env,version,preview) {
+async function autoLogAllowed(env,version,preview,request,ctx,stableOffer) {
+  if(env.BLOCKTOK_MANAGED_POLICY){
+    const policy=env.BLOCKTOK_MANAGED_POLICY;
+    const pair=version+":"+preview;
+    if(policy.denied?.includes(pair))return false;
+    if(policy.allowlist.includes(pair))return true;
+    if(preview!=="0"||!POLICY_VERSION.test(version)||!request)return false;
+    const verified=stableOffer===undefined?await stablePolicyUpdate(request,ctx,env.GITHUB_ISSUE_CREATE_TOKEN):stableOffer;
+    // A failed upstream lookup is not an explicit decision to revoke access.
+    return verified ? verified.tag_name==="v"+version : null;
+  }
   const config=env.BLOCKTOK_AUTO_LOG_BUILDS??DEFAULT_AUTO_LOG_BUILDS;
   if(typeof config!=="string"||config.length>2048||!POLICY_VERSION.test(version)||!POLICY_PREVIEW.test(preview))return false;
   const entries=config.split(",").map(item=>item.trim());
@@ -145,6 +155,7 @@ function autoLogAllowed(env,version,preview) {
   return entries.includes(version+":"+preview);
 }
 const PREVIEW_RELEASES="https://api.github.com/repos/itschase/BlockTok/releases?per_page=10";
+const BUILD_RELEASES="https://api.github.com/repos/itschase/BlockTok/releases?per_page=30";
 const PREVIEW_RELEASE_ROOT="https://github.com/itschase/BlockTok/releases";
 const PREVIEW_TAG=/^v(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})-preview\.([1-9]\d{0,7})$/;
 const PREVIEW_ASSETS=[["BlockTok.dylib",8*1024*1024],["SHA256.txt",256]];
@@ -215,6 +226,66 @@ function verifiedReleaseAssets(release,prerelease,previewBuild) {
   return {draft:false,prerelease,tag_name:tag,html_url:page,preview_build:previewBuild,sha256:binaryHash,assets};
 }
 
+export async function listReleasedBuilds(request) {
+  const cache=globalThis.caches?.default;
+  const key=new Request(new URL(POLICY_ROUTE+"/released-builds-v1",request.url));
+  try {
+    const cached=cache&&await cache.match(key);
+    if(cached)return await cached.json();
+  }catch{}
+  try {
+    const response=await fetch(BUILD_RELEASES,{
+      method:"GET",redirect:"manual",signal:AbortSignal.timeout(6000),
+      headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2026-03-10","User-Agent":"BlockTok-Build-Catalog"}
+    });
+    const rows=await readPreviewReleases(response);
+    if(!Array.isArray(rows)||rows.length>30)return null;
+    const builds=new Set();
+    for(const release of rows) {
+      if(release?.draft!==false||typeof release.tag_name!=="string"||RETIRED_PREVIEW_TAGS.has(release.tag_name))continue;
+      if(release.prerelease===false&&STABLE_TAG.test(release.tag_name))builds.add(release.tag_name.slice(1)+":0");
+      if(release.prerelease===true){
+        const match=PREVIEW_TAG.exec(release.tag_name);
+        if(match)builds.add(match.slice(1,4).join(".")+":"+match[4]);
+      }
+    }
+    const result=[...builds];
+    try{if(cache)await cache.put(key,json(result,200,{"Cache-Control":"public, max-age=120"}));}catch{}
+    return result;
+  }catch{return null;}
+}
+
+async function pinnedRelease(request,ctx,tag,channel) {
+  const match=(channel==="stable"?STABLE_TAG:PREVIEW_TAG).exec(tag);
+  if(!match||RETIRED_PREVIEW_TAGS.has(tag))return null;
+  const cache=globalThis.caches?.default;
+  const key=new Request(new URL(POLICY_ROUTE+"/verified-release/"+tag,request.url));
+  try {
+    const cached=cache&&await cache.match(key);
+    if(cached)return await cached.json();
+  }catch{}
+  try {
+    const response=await fetch("https://api.github.com/repos/itschase/BlockTok/releases/tags/"+tag,{
+      method:"GET",redirect:"manual",signal:AbortSignal.timeout(6000),
+      headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2026-03-10","User-Agent":"BlockTok-Policy-Release-Feed"}
+    });
+    const release=await readPreviewReleases(response);
+    const prerelease=channel==="preview";
+    if(release?.tag_name!==tag||release.draft!==false||release.prerelease!==prerelease)return null;
+    const verified=verifiedReleaseAssets(release,prerelease,prerelease?Number(match[4]):0);
+    if(cache&&ctx)ctx.waitUntil(cache.put(key,json(verified,200,{"Cache-Control":"public, max-age="+PREVIEW_CACHE_SECONDS})).catch(()=>{}));
+    return verified;
+  }catch{return null;}
+}
+
+export async function getManagedRelease(request,ctx,setting,channel,releaseToken) {
+  if(setting==="off")return null;
+  if(setting!=="latest")return await pinnedRelease(request,ctx,setting,channel);
+  if(channel==="stable")return await stablePolicyUpdate(request,ctx,releaseToken);
+  const response=await previewUpdate(request,ctx);
+  return response.ok?(await response.json()).preview:null;
+}
+
 async function previewUpdate(request,ctx) {
   // No incoming header, cookie, authorization, or query string is forwarded.
   const cache=globalThis.caches?.default;
@@ -242,7 +313,7 @@ async function previewUpdate(request,ctx) {
   return json(value);
 }
 
-async function stablePolicyUpdate(request,ctx) {
+async function stablePolicyUpdate(request,ctx,releaseToken) {
   // Cache only verified public release metadata, never the per-build policy.
   const cache=globalThis.caches?.default;
   const key=new Request(new URL(POLICY_ROUTE+"/latest-stable",request.url),{method:"GET"});
@@ -251,15 +322,30 @@ async function stablePolicyUpdate(request,ctx) {
     if(cached)return await cached.json();
   }catch{}
   try{
-    const response=await fetch(STABLE_RELEASE,{method:"GET",redirect:"manual",signal:AbortSignal.timeout(6000),
-      headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2026-03-10","User-Agent":"BlockTok-Policy-Release-Feed"}});
+    const signal=AbortSignal.timeout(6000);
+    const lookup=token=>fetch(STABLE_RELEASE,{method:"GET",redirect:"manual",signal,
+      headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2026-03-10",
+        "User-Agent":"BlockTok-Policy-Release-Feed",...(token?{Authorization:"Bearer "+token}:{})}});
+    let response=await lookup(releaseToken);
+    // The issue token may not have Contents: read. Public metadata still works without it.
+    if(releaseToken&&[401,403,404].includes(response.status)&&response.headers.get("x-ratelimit-remaining")!=="0"&&!response.headers.has("retry-after")) {
+      await response.body?.cancel().catch(()=>{});
+      response=await lookup();
+    }
     const release=await readPreviewReleases(response);
     if(release?.draft!==false||release.prerelease!==false||typeof release.tag_name!=="string"||
        !STABLE_TAG.test(release.tag_name))return null;
     const verified=verifiedReleaseAssets(release,false,0);
-    if(cache&&ctx)ctx.waitUntil(cache.put(key,json(verified,200,{"Cache-Control":"public, max-age="+PREVIEW_CACHE_SECONDS})).catch(()=>{}));
+    if(cache) {
+      const write=cache.put(key,json(verified,200,{"Cache-Control":"public, max-age="+PREVIEW_CACHE_SECONDS})).catch(()=>{});
+      if(ctx)ctx.waitUntil(write); else await write;
+    }
     return verified;
   }catch{return null;}
+}
+
+function policyLookupUnavailable() {
+  return json({error:"policy_unavailable"},503,{"Retry-After":"30"});
 }
 
 async function blockTokPolicy(request,env,ctx,url) {
@@ -267,13 +353,18 @@ async function blockTokPolicy(request,env,ctx,url) {
   const version=params.get("version")??"",preview=params.get("preview")??"";
   if([...params].length!==2||params.getAll("version").length!==1||params.getAll("preview").length!==1||
      !POLICY_VERSION.test(version)||!POLICY_PREVIEW.test(preview))return json({error:"invalid_build"},400);
-  const collectLogs=autoLogAllowed(env,version,preview);
   let update=null;
-  if(preview==="0")update=await stablePolicyUpdate(request,ctx);
+  if(env.BLOCKTOK_MANAGED_POLICY) {
+    const channel=preview==="0"?"stable":"preview";
+    update=await getManagedRelease(request,ctx,channel==="stable"?"latest":env.BLOCKTOK_MANAGED_POLICY.channels.preview,channel,env.GITHUB_ISSUE_CREATE_TOKEN);
+  }
+  else if(preview==="0")update=await stablePolicyUpdate(request,ctx,env.GITHUB_ISSUE_CREATE_TOKEN);
   else try{
     const response=await previewUpdate(request,ctx);
     if(response.ok)update=(await response.json()).preview??null;
   }catch{}
+  const collectLogs=await autoLogAllowed(env,version,preview,request,ctx,update);
+  if(collectLogs===null)return policyLookupUnavailable();
   return json({schema:1,version,preview:Number(preview),collectLogs,update});
 }
 
@@ -350,7 +441,7 @@ function validStructure(extra, blocktok) {
   // The 1.2.73 Objective-C serializer boxes its attachment comparison as
   // a numeric 0 or 1. It is a flag, not an identifier or a free-form value.
   const validAttachment = value => typeof value === "boolean" ||
-    ((blocktok === "1.2.73" || blocktok === "1.2.75") && (value === 0 || value === 1));
+    ((blocktok === "1.2.73" || blocktok === "1.2.75" || blocktok === "1.2.76") && (value === 0 || value === 1));
   return hasKeys(extra, "kind", "surface", "coverage", "nodes") && extra.kind === "ui" &&
     structureSurfaces.has(extra.surface) && coverageCodes.has(extra.coverage) &&
     Array.isArray(extra.nodes) && extra.nodes.length <= 12 && extra.nodes.every(node =>
@@ -388,7 +479,7 @@ function validReportV3(report, publication) {
   });
 }
 
-async function publishV3(request, env) {
+async function publishV3(request, env, ctx) {
   if (request.headers.has("Origin")) return json({ error: "native_client_required" }, 403);
   const visibility = request.headers.get("BlockTok-Report-Visibility");
   const session = visibility === "public-session-v3";
@@ -403,9 +494,12 @@ async function publishV3(request, env) {
   if (!success) return json({ error: "try_later" }, 429, { "Retry-After": "60" });
   const [status, report, body] = await readReport(request, session ? "session" : "manual");
   if (!report) return json({ error: "invalid_report" }, status);
-  if (session && (request.headers.get("BlockTok-Consent") !== "granted" ||
-      !autoLogAllowed(env, report.blocktok, request.headers.get("BlockTok-Preview") ?? "")))
-    return json({ error: "automatic_logging_disabled" }, 403);
+  if (session) {
+    if (request.headers.get("BlockTok-Consent") !== "granted") return json({error:"automatic_logging_disabled"},403);
+    const allowed = await autoLogAllowed(env, report.blocktok, request.headers.get("BlockTok-Preview") ?? "",request,ctx);
+    if (allowed === null) return policyLookupUnavailable();
+    if (!allowed) return json({error:"automatic_logging_disabled"},403);
+  }
   if (!env.BLOCKTOK_REPORT_PUBLISHER || !env.GITHUB_ISSUE_CREATE_TOKEN)
     return json({ error: "filing_unavailable" }, 503);
   const marker = await ticketMarker([session ? "session" : "manual", report.blocktok, id].join(":"));
@@ -501,7 +595,7 @@ function githubPost(env,url,body) {
     body:JSON.stringify(body)
   });
 }
-async function sessionReport(request, env) {
+async function sessionReport(request,env,ctx) {
   if(request.headers.get("BlockTok-Report-Visibility")!=="public-session-v1")
     return json({error:"public_reporting_not_enabled"},400);
   const token=request.headers.get("BlockTok-Session") ?? "";
@@ -512,7 +606,9 @@ async function sessionReport(request, env) {
   const [status,report]=await readReport(request);
   if(!report) return json({error:"invalid_report"},status);
   const preview=request.headers.get("BlockTok-Preview")??"";
-  if(!autoLogAllowed(env,report.blocktok,preview))return json({error:"automatic_logging_disabled"},403);
+  const allowed=await autoLogAllowed(env,report.blocktok,preview,request,ctx);
+  if(allowed===null)return policyLookupUnavailable();
+  if(!allowed)return json({error:"automatic_logging_disabled"},403);
   const marker=await ticketMarker(token);
   const key="public-session:"+marker;
   const value=await env.REPORTS.get(key);
@@ -649,7 +745,7 @@ async function inbox(request, env, header, url) {
 }
 
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request, env, ctx, managedPreview) {
     const url = new URL(request.url);
     const { pathname } = url;
     const authorization = request.headers.get("Authorization") ?? "";
@@ -658,8 +754,14 @@ export default {
       if (pathname === POLICY_ROUTE && request.method === "GET") return await blockTokPolicy(request,env,ctx,url);
       if (pathname === "/api/blocktok/v3/diagnostics" && request.method === "GET")
         return json({ schema:3, publication:!!(env.BLOCKTOK_REPORT_PUBLISHER && env.GITHUB_ISSUE_CREATE_TOKEN) });
-      if (pathname === "/api/blocktok/v3/diagnostics" && request.method === "POST") return await publishV3(request,env);
-      if (pathname === PREVIEW_ROUTE && request.method === "GET") return await previewUpdate(request,ctx);
+      if (pathname === "/api/blocktok/v3/diagnostics" && request.method === "POST") return await publishV3(request,env,ctx);
+      if (pathname === PREVIEW_ROUTE && request.method === "GET") {
+        const setting=managedPreview??"latest";
+        if(setting==="latest")return await previewUpdate(request,ctx);
+        if(setting==="off")return json({preview:null});
+        const preview=await getManagedRelease(request,ctx,setting,"preview");
+        return preview?json({preview}):json({error:"preview_unavailable"},503);
+      }
       if (pathname === "/api/blocktok/v1/ticket-queue" && request.method === "GET")
         return await privateTicketQueue(request, env, url, true);
       if (pathname === "/api/blocktok/v1/private-ticket-queue" && request.method === "GET")
@@ -667,7 +769,7 @@ export default {
       if (pathname === "/api/blocktok/v1/reports" && request.method === "POST")
         return await receive(request, env, ctx);
       if(pathname==="/api/blocktok/v1/session"&&["POST","PATCH"].includes(request.method))
-        return await sessionReport(request,env);
+        return await sessionReport(request,env,ctx);
       if ((pathname === "/blocktok/inbox" || pathname.startsWith("/blocktok/inbox/")) && request.method === "GET")
         return await inbox(request, env, authorization, url);
       return json({ error: "not_found" }, 404);

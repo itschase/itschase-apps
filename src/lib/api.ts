@@ -1,3 +1,4 @@
+import type { Channels, PolicyWrite, SamplePage, PolicyAudit } from "@shared/blockTokConfig";
 import type { PageDocument, PageRevision, PublicPagePayload, PublicSitePayload } from "@shared/cmsTypes";
 
 export interface AuthStatusResponse {
@@ -41,9 +42,18 @@ export interface DiscordBotStatusResponse {
 
 export interface BlockTokAdminStatusResponse {
   isolatedMode: true;
+  managed?: boolean;
+  revision?: number;
+  channels?: Channels;
+  releasedBuilds?: string[] | null;
+  denied?: string[];
   policyReadOnly?: boolean;
   allowlist: string[];
   auditLog: Array<{
+    beforeDenied?: string[];
+    afterDenied?: string[];
+    beforeChannels?: Channels;
+    afterChannels?: Channels;
     id: string;
     timestamp: string;
     actorId: string;
@@ -96,7 +106,7 @@ export class ApiError extends Error {
   }
 }
 
-async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     credentials: "include",
     ...init,
@@ -185,6 +195,12 @@ export const api = {
 
   getDiscordGuilds: () => apiJson<DiscordBotStatusResponse>("/api/admin/discord/guilds"),
   getBlockTokStatus: () => apiJson<BlockTokAdminStatusResponse>("/api/admin/blocktok/status"),
+  getBlockTokChecks: (before?: number) =>
+    apiJson<SamplePage>("/api/admin/blocktok/checks" + (before === undefined ? "" : "?before=" + before)),
+  updateBlockTokConfig: (input: PolicyWrite) =>
+    apiJson<{ auditEntry: PolicyAudit }>("/api/admin/blocktok/config", {
+      method: "PUT", body: JSON.stringify(input)
+    }),
   updateBlockTokAllowlist: (pairs: string[], note: string) =>
     apiJson<{ auditEntry: BlockTokAdminStatusResponse["auditLog"][number]; allowlist: string[] }>(
       "/api/admin/blocktok/allowlist",

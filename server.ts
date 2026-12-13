@@ -24,6 +24,7 @@ import {
   cmsStore,
   type CmsStore
 } from "./server/cmsStore";
+import { type PolicyAudit, type PolicyState, type SamplePage, type Channels, validWrite } from "./shared/blockTokConfig";
 import { workerBridge } from "./server/workerBridge";
 
 const DISCORD_AUTHORIZE_URL = "https://discord.com/oauth2/authorize";
@@ -45,12 +46,23 @@ const STATE_COOKIE_OPTIONS = {
 };
 
 export interface AppDependencies {
+  notifications?:(action:string,input:unknown,actor:string)=>Promise<object>;
   store?: AsyncFacade<CmsStore>;
   bot?: DiscordBotService;
   bridge?: WorkerBridgeType;
   auth?: AuthStore;
   useLocalReceiver?: boolean;
   blockTokConsoleReadOnly?: boolean;
+  managedBlockTok?: {
+    get: () => Promise<PolicyState>;
+    samples: (before?: number) => Promise<SamplePage>;
+    builds: (request: Request) => Promise<string[] | null>;
+    resolve: (request: Request, channels: Channels) => Promise<{
+      stable: unknown; preview: unknown; checkedAt: string;
+    }>;
+    save: (write: unknown, actorId: string) => Promise<{ error: string } | { state: PolicyState; auditEntry: PolicyAudit }>;
+    bindings: () => Awaited<ReturnType<WorkerBridgeType["getAdminSnapshot"]>>["bindings"];
+  };
 }
 
 type WorkerBridgeType = typeof workerBridge;
@@ -328,6 +340,20 @@ export function createApp(deps: AppDependencies = {}) {
     res.send(asset.data);
   });
 
+  // A saved notifier explicitly publishes only the selected image at its avatar URL.
+  app.get("/api/public/build-avatar/:id",async(req,res)=>{
+    const id=req.params.id;
+    if(!/^media-[a-f0-9-]{12}$/.test(id)||!deps.notifications){res.sendStatus(404);return}
+    const url=new URL("/api/public/build-avatar/"+id,getRedirectUri()).href;
+    const check=await deps.notifications("avatar",{url},"");
+    if(!("public" in check)||check.public!==true){res.sendStatus(404);return}
+    const asset=await store.getMediaAsset(id,true);
+    if(!asset){res.sendStatus(404);return}
+    res.setHeader("X-Content-Type-Options","nosniff");
+    res.setHeader("Cache-Control","public, max-age=60");
+    res.type(asset.mimeType).send(asset.data);
+  });
+
   // Admin media upload & private preview endpoints (strictly gated)
   app.get("/api/admin/media", async (req, res) => {
     if (!await requireAdmin(req, res)) return;
@@ -565,12 +591,97 @@ export function createApp(deps: AppDependencies = {}) {
     res.json(status);
   });
 
-  // Private BlockTok admin workspace (isolated allowlist + non-identifying telemetry)
+  // Owner-only notifier controls, including explicit credential reveal via same-origin POST.
+  app.all("/api/admin/build-notifiers",async(req,res)=>{
+    const session=await requireAdmin(req,res);
+    if(!session)return;
+    if(!["GET","POST"].includes(req.method)){res.sendStatus(405);return}
+    if(req.method==="POST"&&!requireOriginCsrf(req,res))return;
+    res.setHeader("Cache-Control","no-store");
+    try{
+      if(!deps.notifications)throw Error();
+      const result=await deps.notifications(req.method==="GET"?"read":req.body?.action,req.body||{},session.user.id);
+      res.status("error" in result?400:200).json(result);
+    }catch{res.status(503).json({error:"Notifier storage unavailable"})}
+  });
+
   app.get("/api/admin/blocktok/status", async (req, res) => {
     if (!await requireAdmin(req, res)) return;
     res.setHeader("Cache-Control", "no-store");
+    if (deps.managedBlockTok) {
+      try {
+        const { policy, auditLog } = await deps.managedBlockTok.get();
+        const channels: Channels = { ...policy.channels, stable: "latest" };
+        const request = toWebRequest(req);
+        const [latestVersions, releasedBuilds] = await Promise.all([
+          deps.managedBlockTok.resolve(request, channels),
+          deps.managedBlockTok.builds(request)
+        ]);
+        res.json({
+          ...policy, channels, auditLog, managed: true, policyReadOnly: false,
+          latestVersions, releasedBuilds,
+          bindings: deps.managedBlockTok.bindings()
+        });
+      } catch {
+        res.status(503).json({ error: "policy_unavailable" });
+      }
+      return;
+    }
     const snapshot = await bridge.getAdminSnapshot();
     res.json({ ...snapshot, policyReadOnly: deps.blockTokConsoleReadOnly === true });
+  });
+
+  app.get("/api/admin/blocktok/checks", async (req, res) => {
+    if (!await requireAdmin(req, res)) return;
+    res.setHeader("Cache-Control", "no-store");
+    const before = req.query.before;
+    if (before !== undefined && (typeof before !== "string" || !/^[1-9]\d{0,9}$/.test(before))) {
+      res.status(400).json({ error: "invalid_cursor" });
+      return;
+    }
+    if (!deps.managedBlockTok) {
+      res.json({ entries: [], nextBefore: null });
+      return;
+    }
+    try {
+      res.json(await deps.managedBlockTok.samples(before === undefined ? undefined : Number(before)));
+    } catch {
+      res.status(503).json({ error: "version_checks_unavailable" });
+    }
+  });
+
+  app.put("/api/admin/blocktok/config", async (req, res) => {
+    const session = await requireAdmin(req, res);
+    if (!session || !requireOriginCsrf(req, res)) return;
+    res.setHeader("Cache-Control", "no-store");
+    const managed = deps.managedBlockTok;
+    if (!managed || !validWrite(req.body) || req.body.channels.stable !== "latest") {
+      res.status(400).json({ error: "invalid_config" });
+      return;
+    }
+    try {
+      const current = await managed.get();
+      if (current.policy.revision !== req.body.expectedRevision) {
+        res.status(409).json({ error: "Settings changed in another session. Refresh and review again." });
+        return;
+      }
+      // Verify only a changed explicit selection; pausing and logging changes never depend on GitHub.
+      const channels: Channels = req.body.channels;
+      const check = { stable: "off", preview: "off" };
+      if (channels.preview.startsWith("v") && channels.preview !== current.policy.channels.preview) check.preview = channels.preview;
+      if (check.stable !== "off" || check.preview !== "off") {
+        const releases = await managed.resolve(new Request(new URL("/api/admin/blocktok/config", req.get("Origin")!)), check);
+        if ((check.stable !== "off" && !releases.stable) || (check.preview !== "off" && !releases.preview)) {
+          res.status(422).json({ error: "GitHub did not return a verified release for the selected channel and tag." });
+          return;
+        }
+      }
+      const result = await managed.save(req.body, session.user.id);
+      if ("error" in result) res.status(result.error === "stale_config" ? 409 : 400).json(result);
+      else res.json(result);
+    } catch {
+      res.status(503).json({ error: "policy_unavailable" });
+    }
   });
 
   app.put("/api/admin/blocktok/allowlist", async (req, res) => {
@@ -578,7 +689,7 @@ export function createApp(deps: AppDependencies = {}) {
     if (!session) return;
     if (!requireOriginCsrf(req, res)) return;
     try {
-      if (deps.blockTokConsoleReadOnly) {
+      if (deps.blockTokConsoleReadOnly || deps.managedBlockTok) {
         res.status(409).json({ error: "policy_read_only" });
         return;
       }

@@ -14,6 +14,11 @@ export function AdminHome({ onNavigate }: { onNavigate: (path: string) => void }
       path: "/admin/blocktok"
     },
     {
+      title:"Cloudflare Build Notifiers",
+      description:"Route build events to Discord, customize messages and review delivery history.",
+      path:"/admin/cloudflare-build-notifiers"
+    },
+    {
       title: "Discord",
       description: "Inspect servers the bot belongs to and verify Administrator permissions.",
       path: "/admin/discord"
