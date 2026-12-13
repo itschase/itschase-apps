@@ -211,3 +211,38 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.nb-editor-nav,
+.nb-destination-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.nb-editor-nav label.nb-check {
+  flex: 0 0 auto;
+}
+.nb-destination-heading button {
+  background: none;
+  border: 0;
+  color: #c8c8ce;
+  padding: 5px 0;
+}
+.nb-destination-heading button:hover {
+  background: none;
+  color: white;
+  text-decoration: underline;
+}
+.nb-picker {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.nb-destination-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 12px;
+}
+.nb-destination-fields select {
+  text-overflow: ellipsis;
+}

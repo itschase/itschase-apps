@@ -4,7 +4,7 @@
 
 ## Connect Discord
 
-1. Under **Discord destination**, choose a server that itsChase Apps belongs to, then a text or announcement channel. Give the bot View Channel and Manage Webhooks in that channel.
+1. Under **Discord destination**, the current server and channel appear in the selectors. To change them, choose a server that itsChase Apps belongs to, then a text or announcement channel. Give the bot View Channel and Manage Webhooks in that channel.
 2. **Use this channel** creates or reuses a webhook belonging to the bot immediately. It assigns the channel to the four events in the draft. Saving the draft replaces the old routing. A discarded draft leaves the saved webhook available.
 3. Configure the sender name, picture and template. An uploaded or selected avatar becomes public at its avatar URL when saved, even for a disabled notifier. The sender and avatar overrides apply to individual Discord messages.
 4. Review **Enabled**. The overview’s **Shared notification settings** controls events, the template and message updates for all projects. Project details and branch filters are collapsed in the channel editor. Save changes. Pick an event and send a labeled test. Tests use active destinations even if the project is disabled. Check Discord and History before relying on a new route.

@@ -195,105 +195,161 @@ function Preview({ template, values }: { template: Template; values: Vars }) {
   }
 }
 function BotPicker({
+  current,
   connect,
 }: {
+  current?: Hook["destination"];
   connect: (guildId: string, channelId: string) => void;
 }) {
-  const [guilds, setGuilds] = useState<{ id: string; name: string }[]>([]),
-    [guild, selectGuild] = useState(""),
-    [channels, list] = useState<
-      { id: string; name: string; category: string }[]
-    >([]),
-    [channel, chooseChannel] = useState(""),
-    [status, note] = useState("Loading Discord servers…");
+  const [guilds, setGuilds] = useState<{ id: string; name: string }[]>([]);
+  const [channels, list] = useState<
+    { id: string; name: string; category: string }[]
+  >([]);
+  const [guild, selectGuild] = useState(current?.guildId ?? "");
+  const [channel, chooseChannel] = useState(current?.channelId ?? "");
+  const [serverStatus, serverNote] = useState("Loading Discord servers…");
+  const [channelStatus, channelNote] = useState("");
   useEffect(() => {
     let live = true;
     api
       .getDiscordGuilds()
       .then((r) => {
-        if (live) {
-          setGuilds(r.guilds);
-          note(
-            r.error ||
-              (!r.guilds.length
-                ? "Invite itsChase Apps to a server first."
-                : ""),
-          );
-        }
+        if (!live) return;
+        setGuilds(r.guilds);
+        serverNote(
+          r.error ||
+            (!r.guilds.length ? "Invite itsChase Apps to a server first." : ""),
+        );
       })
-      .catch(() => live && note("Discord is unavailable."));
+      .catch(() => live && serverNote("Discord servers are unavailable."));
     return () => {
       live = false;
     };
   }, []);
+  const available = guilds.some((g) => g.id === guild);
   useEffect(() => {
-    if (!guild) return;
+    if (!guild || !available) return;
     let live = true;
-    note("Loading channels…");
+    channelNote("Loading channels…");
     apiJson<{ channels: typeof channels }>(endpoint, {
       method: "POST",
       body: JSON.stringify({ action: "channels", guildId: guild }),
     })
       .then((r) => {
-        if (live) {
-          list(r.channels);
-          note(
-            r.channels.length ? "" : "No text or announcement channels found.",
-          );
-        }
+        if (!live) return;
+        list(r.channels);
+        channelNote(
+          r.channels.length ? "" : "No text or announcement channels found.",
+        );
       })
-      .catch((e) => live && note(e.message));
+      .catch((e) => live && channelNote(e.message));
     return () => {
       live = false;
     };
-  }, [guild]);
+  }, [guild, available]);
+  function switchServer(id: string) {
+    if (id === guild) return;
+    list([]);
+    channelNote("");
+    selectGuild(id);
+    chooseChannel(id === current?.guildId ? current.channelId : "");
+  }
+  const savedServer = guild === current?.guildId;
+  const changed = current
+    ? !savedServer || channel !== current.channelId
+    : !!guild;
+  const valid = available && channels.some((c) => c.id === channel);
+  const status =
+    serverStatus ||
+    (guild && !available
+      ? "Saved server is unavailable to the bot."
+      : channelStatus ||
+        (channel && !valid ? "Saved channel is unavailable to the bot." : ""));
   return (
-    <div className="nb-stack">
-      <label>
-        Discord server
-        <select
-          value={guild}
-          onChange={(e) => {
-            selectGuild(e.target.value);
-            list([]);
-            chooseChannel("");
-            note("");
-          }}
-        >
-          <option value="">Select a server</option>
-          {guilds.map((g) => (
-            <option key={g.id} value={g.id}>
-              {g.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Channel
-        <select
-          disabled={!channels.length}
-          value={channel}
-          onChange={(e) => chooseChannel(e.target.value)}
-        >
-          <option value="">Select a channel</option>
-          {channels.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.category ? c.category + " / " : ""}#{c.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <p>
-        {status ||
-          "itsChase Apps will create or reuse its own webhook. The bot needs View Channel and Manage Webhooks."}
-      </p>
-      <button
-        className="nb-primary"
-        disabled={!channel}
-        onClick={() => connect(guild, channel)}
-      >
-        Use this channel
-      </button>
+    <div className="nb-picker">
+      <div className="nb-destination-fields">
+        <label>
+          Discord server
+          <select value={guild} onChange={(e) => switchServer(e.target.value)}>
+            {!guild && <option value="">Select a server</option>}
+            {current && !guilds.some((g) => g.id === current.guildId) && (
+              <option value={current.guildId}>{current.guild}</option>
+            )}
+            {guilds.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Channel
+          <select
+            value={channel}
+            disabled={!channels.length}
+            onChange={(e) => chooseChannel(e.target.value)}
+          >
+            {!channel && <option value="">Select a channel</option>}
+            {savedServer &&
+              current &&
+              !channels.some((c) => c.id === current.channelId) && (
+                <option value={current.channelId}>#{current.channel}</option>
+              )}
+            {Array.from(new Set(channels.map((c) => c.category))).map(
+              (category) => {
+                const options = channels
+                  .filter((c) => c.category === category)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      #{c.name}
+                    </option>
+                  ));
+                return category ? (
+                  <optgroup key={category} label={category}>
+                    {options}
+                  </optgroup>
+                ) : (
+                  options
+                );
+              },
+            )}
+          </select>
+        </label>
+      </div>
+      {status && <p role="status">{status}</p>}
+      {(changed || !current) && (
+        <>
+          <p>
+            {current
+              ? "Currently assigned to " +
+                current.guild +
+                " / #" +
+                current.channel +
+                ". "
+              : ""}
+            The bot needs Manage Webhooks in the selected channel.
+          </p>
+          <div className="nb-actions">
+            {current && (
+              <button
+                onClick={() => {
+                  switchServer(current.guildId);
+                  chooseChannel(current.channelId);
+                }}
+              >
+                Cancel
+              </button>
+            )}
+            <button
+              className="nb-primary"
+              disabled={!valid}
+              onClick={() => connect(guild, channel)}
+            >
+              Use this channel
+            </button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -740,7 +796,7 @@ export function BuildNotifiers() {
         {tab === 0 && edit && (
           <div className="nb-grid">
             <section className="nb-stack">
-              <div className="nb-row justify-between">
+              <div className="nb-row nb-editor-nav">
                 <button onClick={() => open(false)}>← All notifiers</button>
                 {toggle("Enabled", p.enabled, (enabled) => patch({ enabled }))}
               </div>
@@ -754,52 +810,54 @@ export function BuildNotifiers() {
                 <p>Enter the project details below before saving.</p>
               )}
               <div className="nb-box nb-stack">
-                <h3>Discord destination</h3>
-                {assigned.map((h) => (
-                  <div key={h.id}>
-                    <strong>{labelFor(h)}</strong>
-                  </div>
-                ))}
-                <details
-                  key={assigned.map((h) => h.id).join(",")}
-                  open={!assigned.length}
-                >
-                  <summary>
-                    {assigned.length ? "Change channel" : "Choose a channel"}
-                  </summary>
-                  <BotPicker
-                    key={idx}
-                    connect={(guildId, channelId) => {
-                      if (
-                        events.some((k) => p.routes[k].hooks.length) &&
-                        !confirm(
-                          "Change this project's Discord channel? Save changes to confirm.",
-                        )
-                      )
-                        return;
-                      request("connect", { guildId, channelId });
-                    }}
-                  />
-
-                  {hooks
-                    .filter(
-                      (h) =>
-                        !c.projects.some((a) => destinations(a).includes(h)),
+                <div className="nb-destination-heading">
+                  <h3>Discord destination</h3>
+                  <button onClick={() => tabTo(1)}>
+                    {assigned.length ? "Manage webhooks" : "Add webhook URL"} →
+                  </button>
+                </div>
+                {(assigned.length !== 1 ||
+                  !assigned[0]?.destination ||
+                  !assigned[0]?.enabled) &&
+                  assigned.map((h) => <p key={h.id}>{labelFor(h)}</p>)}
+                <BotPicker
+                  key={JSON.stringify([
+                    idx,
+                    assigned.map((h) => [
+                      h.id,
+                      h.destination?.guildId,
+                      h.destination?.channelId,
+                    ]),
+                  ])}
+                  current={
+                    assigned.length === 1 ? assigned[0].destination : undefined
+                  }
+                  connect={(guildId, channelId) => {
+                    if (
+                      assigned.length > 1 &&
+                      !confirm("Replace all destinations for this project?")
                     )
-                    .map((h) => (
-                      <button
-                        key={h.id}
-                        onClick={() => {
-                          for (const k of events) p.routes[k].hooks = [h.id];
-                          change();
-                        }}
-                      >
-                        Use {labelFor(h)}
-                      </button>
-                    ))}
-                  <button onClick={() => tabTo(1)}>Add a webhook URL →</button>
-                </details>
+                      return;
+                    request("connect", { guildId, channelId });
+                  }}
+                />
+                {hooks
+                  .filter(
+                    (h) => !c.projects.some((a) => destinations(a).includes(h)),
+                  )
+                  .map((h) => (
+                    <button
+                      key={h.id}
+                      onClick={() => {
+                        for (const k of events) p.routes[k].hooks = [h.id];
+                        change();
+                      }}
+                    >
+                      Use {labelFor(h)}
+                    </button>
+                  ))}
               </div>
+              <h3>Sender appearance</h3>
               {input(
                 "Sender name · leave blank to inherit",
                 p.sender,

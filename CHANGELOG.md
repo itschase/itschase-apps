@@ -2,6 +2,8 @@
 
 ## 2026-12-13
 
+- The Discord destination panel opens with the current server and channel selected, keeps their labels visible while loading, and lets you cancel a channel change before making a new webhook.
+
 - Moved event, template and message update settings to one shared panel. Each project now shows its own destination without other projects’ webhooks. Save actions stay in the page flow so channel selection remains unobstructed.
 
 - Grouped Discard and Save changes together in the notifier editor so they stay aligned when a status message wraps. Channel assignment now explains when notifications still need to be enabled.
