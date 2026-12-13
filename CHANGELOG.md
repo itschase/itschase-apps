@@ -2,6 +2,8 @@
 
 ## 2026-12-13
 
+- Test sends report delivery beside the preview and resends keep the current history filter. Admin tabs remember selection during refresh and browser navigation. The notifier editor remembers the saved project, sample event and template without placing credentials or drafts in the URL.
+
 - Added shared status emoji, label and color overrides per build event. Pick static or animated application emojis from the Discord bot or paste custom emoji markup. Existing templates keep their defaults until changed.
 
 - The Discord destination panel opens with the current server and channel selected, keeps their labels visible while loading, and lets you cancel a channel change before making a new webhook.

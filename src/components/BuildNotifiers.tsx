@@ -1,3 +1,4 @@
+import { recall, remember, useAdminTab } from "@/lib/adminTabs";
 import { useEffect, useState } from "react";
 import { Cloud, Plus, ArrowUp, ArrowDown, Copy, Trash2 } from "lucide-react";
 import { api, apiJson, type MediaAssetMeta } from "@/lib/api";
@@ -437,12 +438,18 @@ function WebhookDetail({
   );
 }
 export function BuildNotifiers() {
+  const [activeTab, selectTab] = useAdminTab("builds", tabs);
+  const tab = tabs.indexOf(activeTab);
+  const tabTo = (i: number) => selectTab(tabs[i]);
+  const [feedback, report] = useState({ target: "", message: "" });
+  const [previewWorker, previewAs] = useState(() => recall("builds.preview"));
   const [data, set] = useState<Snapshot>(),
-    [tab, tabTo] = useState(0),
     [idx, pick] = useState(0),
     [edit, open] = useState(false),
     [ti, choose] = useState(0),
-    [event, simulate] = useState<EventName>("succeeded"),
+    [event, simulate] = useState<EventName>(
+      () => events.find((k) => k === recall("builds.event")) || "succeeded",
+    ),
     [hook, update] = useState(emptyHook),
     [msg, note] = useState(""),
     [busy, lock] = useState(false),
@@ -450,12 +457,29 @@ export function BuildNotifiers() {
     [media, assets] = useState<MediaAssetMeta[]>([]),
     [query, search] = useState(""),
     [filter, find] = useState("");
-  async function request(action = "read", extra: object = {}) {
+  async function request(
+    action = "read",
+    extra: {
+      key?: string;
+      worker?: string;
+      event?: string;
+      [key: string]: unknown;
+    } = {},
+  ) {
     if (busy) return;
     lock(true);
+    const target =
+      action === "test"
+        ? extra.worker + "/" + extra.event
+        : action === "retry"
+          ? extra.key
+          : "";
+    report({ target: target || "", message: target ? "Sending…" : "" });
     note("");
     try {
-      const res = await apiJson<Snapshot & { selected?: string }>(
+      const res = await apiJson<
+        Snapshot & { selected?: string; deliveries?: Snapshot["history"] }
+      >(
         endpoint,
         action === "read"
           ? {}
@@ -468,6 +492,23 @@ export function BuildNotifiers() {
               }),
             },
       );
+      if (
+        !data ||
+        action === "read" ||
+        action === "restore" ||
+        (action === "save" && !dirty)
+      ) {
+        const worker = recall("builds.worker");
+        const projectIndex = res.config.projects.findIndex(
+          (a) => a.worker === worker,
+        );
+        const templateIndex = res.config.templates.findIndex(
+          (a) => a.name === recall("builds.template"),
+        );
+        pick(Math.max(0, projectIndex));
+        open(projectIndex >= 0);
+        choose(Math.max(0, templateIndex));
+      }
       if (action === "connect" && res.selected && data) {
         const current = data.config.projects[idx];
         for (const k of events) current.routes[k].hooks = [res.selected];
@@ -485,14 +526,27 @@ export function BuildNotifiers() {
       mark(Boolean(keepDraft));
       if (action === "hook") update(emptyHook);
       if (action === "test" || action === "retry") {
-        tabTo(4);
-        find("");
-        note("Check each destination below.");
+        const results = res.deliveries || [];
+        const message = results.length
+          ? results
+              .map((d) => {
+                const destination =
+                  res.hooks.find((h) => h.id === d.hook)?.name || "Discord";
+                return d.status === "Delivered"
+                  ? (action === "test" ? "Test delivered to " : "Resent to ") +
+                      destination +
+                      "."
+                  : destination + " · " + d.status + " (" + d.detail + ")";
+              })
+              .join(" ")
+          : "No delivery attempted. Check the destination or try again.";
+        report({ target: target || "", message });
       } else if (action === "hook")
         note("Webhook saved. Assign it under Notifiers → Configure.");
       else if (action !== "read") note("Saved.");
     } catch (e) {
-      note((e as Error).message);
+      if (target) report({ target, message: (e as Error).message });
+      else note((e as Error).message);
     } finally {
       lock(false);
     }
@@ -513,6 +567,18 @@ export function BuildNotifiers() {
     window.addEventListener("beforeunload", before);
     return () => window.removeEventListener("beforeunload", before);
   }, [dirty, hook.url]);
+  useEffect(() => {
+    if (!data) return;
+    remember("builds.event", event);
+    remember("builds.preview", previewWorker);
+    if (!dirty) {
+      remember(
+        "builds.worker",
+        edit ? data.config.projects[idx]?.worker || "" : "",
+      );
+      remember("builds.template", data.config.templates[ti]?.name || "");
+    }
+  }, [data, idx, edit, ti, event, dirty, previewWorker]);
   if (!data)
     return (
       <div>
@@ -521,7 +587,11 @@ export function BuildNotifiers() {
       </div>
     );
   const { config: c, hooks, history } = data,
-    p = c.projects[idx] || c.projects[0] || project("apps", "Apps"),
+    p =
+      (tab === 2 && c.projects.find((a) => a.worker === previewWorker)) ||
+      c.projects[idx] ||
+      c.projects[0] ||
+      project("apps", "Apps"),
     t = c.templates[ti] || c.templates[0],
     route = p.routes[event];
   const duplicate = c.projects.find(
@@ -614,7 +684,10 @@ export function BuildNotifiers() {
       {tab === 2 && c.projects.length > 0 && (
         <label>
           Project
-          <select value={idx} onChange={(e) => pick(+e.target.value)}>
+          <select
+            value={c.projects.indexOf(p)}
+            onChange={(e) => previewAs(c.projects[+e.target.value].worker)}
+          >
             {c.projects.map((a, i) => (
               <option key={i} value={i}>
                 {a.name}
@@ -638,6 +711,9 @@ export function BuildNotifiers() {
         >
           Send test · {route.hooks.length} assigned
         </button>
+      )}
+      {tab === 0 && feedback.target === p.worker + "/" + event && (
+        <p role="status">{feedback.message}</p>
       )}
       <details open={tab === 2}>
         <summary>Insert variables</summary>
@@ -691,7 +767,6 @@ export function BuildNotifiers() {
             aria-pressed={i === tab}
             onClick={() => {
               tabTo(i);
-              open(false);
               note("");
             }}
           >
@@ -704,7 +779,7 @@ export function BuildNotifiers() {
           Delivery needs the Worker encryption key and account binding.
         </p>
       )}
-      {(msg || dirty || busy) && (
+      {(msg || dirty || (busy && !feedback.target)) && (
         <div className="nb-bar nb-row">
           <span role="status">
             {msg || (busy ? "Working…" : "Unsaved changes")}
@@ -1310,6 +1385,9 @@ export function BuildNotifiers() {
                   <div>
                     {h.status}
                     <p>{h.detail}</p>
+                    {feedback.target === h.key && (
+                      <p role="status">{feedback.message}</p>
+                    )}
                   </div>
                   <button
                     disabled={dirty}

@@ -278,6 +278,7 @@ export class NotifierStore {
       return { url: webhook(await crypt(this.secret, h.id, h.cipher, true)) };
     }
     if (action === "test" || action === "retry") {
+      const deliveries: Delivery[] = [];
       const row =
         action === "retry"
           ? this.sql
@@ -294,7 +295,7 @@ export class NotifierStore {
         const d: Delivery = JSON.parse(String(row.data));
         if (!p.routes[b.event].hooks.includes(d.hook))
           return error("Destination no longer assigned");
-        await this.send(s, p, b, d.test, d.hook, true);
+        await this.send(s, p, b, d.test, d.hook, true, deliveries);
       } else {
         if (
           !events.includes(input.event) ||
@@ -308,9 +309,12 @@ export class NotifierStore {
           p,
           { ...sample(p, input.event), id: "test-" + crypto.randomUUID() },
           true,
+          undefined,
+          false,
+          deliveries,
         );
       }
-      return this.snapshot();
+      return { ...this.snapshot(), deliveries };
     }
     let selected: string | undefined;
     if (action === "connect" || action === "inspect") {
@@ -461,6 +465,7 @@ export class NotifierStore {
     test: boolean,
     only?: string,
     force = false,
+    results?: Delivery[],
   ) {
     const route = p.routes[b.event],
       t = s.config.templates.find(
@@ -586,6 +591,7 @@ export class NotifierStore {
         retry = Math.max(retry, 30);
       }
       write(message);
+      results?.push(d);
     }
     await this.expire();
     return retry;

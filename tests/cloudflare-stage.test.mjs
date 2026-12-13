@@ -146,6 +146,7 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
   assert.equal((await write(endpoint,{action:"save",revision:1,config:hook.config})).status,400);
   const sent=await (await write(endpoint,{action:"test",revision:2,worker:"apps",event:"succeeded"})).json();
   assert.equal(sent.history[0].status,"Delivered");
+  assert.deepEqual(sent.deliveries,[sent.history[0]]);
   assert.match(posts[0].content,/Test only/);
   assert.deepEqual(posts[0].allowed_mentions.parse,[]);
   assert.equal(posts[0].username,"Apps Deployments");
@@ -166,7 +167,10 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
   limited=true;await build("failed");
   assert.equal((await snapshot()).history.find(x=>x.event==="failed").status,"Retryable");
   await build("failed");
-  assert.equal((await snapshot()).history.find(x=>x.event==="failed").attempts,2);
+  const failed=(await snapshot()).history.find(x=>x.event==="failed");
+  assert.equal(failed.attempts,2);
+  const retry=await (await write(endpoint,{action:"retry",revision:2,key:failed.key})).json();
+  assert.deepEqual(retry.deliveries.map(d=>[d.key,d.attempts,d.status]),[[failed.key,3,"Delivered"]]);
   for (const kind of ["started","canceled"]) await build(kind,"mock","notifier-test-123");
   assert.deepEqual(methods.slice(-2),["POST","PATCH"]);
   assert.match(posts.at(-1).content,/Test only/);

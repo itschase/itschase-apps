@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useAdminTab } from "@/lib/adminTabs";
 import {
   Archive,
   ArchiveRestore,
@@ -150,6 +151,7 @@ function InsertBlockButton({
   );
 }
 
+const inspectorTabs = ["block", "page"] as const;
 export function BlockEditorWorkspace({
   initialPageId,
   onNavigate,
@@ -178,7 +180,7 @@ export function BlockEditorWorkspace({
   const [rightOpen, setRightOpen] = React.useState(true);
   const [mobileLeftOpen, setMobileLeftOpen] = React.useState(false);
   const [mobileRightOpen, setMobileRightOpen] = React.useState(false);
-  const [inspectorTab, setInspectorTab] = React.useState<"block" | "page">("block");
+  const [inspectorTab, setInspectorTab] = useAdminTab("inspector", inspectorTabs);
   const [showArchived, setShowArchived] = React.useState(false);
 
   // Dialogs
@@ -504,7 +506,6 @@ export function BlockEditorWorkspace({
       blocks: insertBlockAt(prev.blocks, blk, parentKey, index)
     }));
     setSelectedBlockId(blk.id);
-    setInspectorTab("block");
   };
 
   const selectedBlock = React.useMemo(
@@ -611,7 +612,6 @@ export function BlockEditorWorkspace({
                     type="button"
                     onClick={() => {
                       setSelectedBlockId(block.id);
-                      setInspectorTab("block");
                     }}
                     className="flex-1 truncate text-left cursor-pointer focus-visible:outline-none"
                   >
@@ -1063,7 +1063,6 @@ export function BlockEditorWorkspace({
                       viewportMode: viewport,
                       onSelect: (id) => {
                         setSelectedBlockId(id);
-                        setInspectorTab("block");
                       },
                       onStartInlineEdit: (id) => {
                         setSelectedBlockId(id);
@@ -1124,7 +1123,6 @@ export function BlockEditorWorkspace({
                             onClick={(e) => {
                               e.stopPropagation();
                               setSelectedBlockId(block.id);
-                              setInspectorTab("block");
                             }}
                             className={cn(
                               "group relative rounded-md transition-colors",
