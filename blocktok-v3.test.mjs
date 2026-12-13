@@ -270,3 +270,42 @@ test("managed policy overrides legacy allowlist on opted-in session uploads with
   assert.equal(response.status,201);
   assert.equal(issues.length,2);
 });
+
+test("latest stable 1.3.0 LIVE structure reaches GitHub and retries acknowledge the same issue",async t=>{
+  const {env,submit,issues,comments,setLatest}=installFixture(t);
+  env.BLOCKTOK_MANAGED_POLICY={allowlist:[],channels:{stable:"latest",preview:"latest"}};
+  setLatest("v1.3.0");
+  const auto={"BlockTok-Report-Visibility":"public-session-v3","BlockTok-Consent":"granted","BlockTok-Preview":"0"};
+  const payload=report([[0,"interruption","observed",0,[],0,null],[21,"structure","observed",5,[],2,{
+    kind:"ui",surface:"live",coverage:"baseline",nodes:[
+      ["add","ExampleControl","ExampleContainer","control","center","visible",1],
+      ["add","ExamplePlayer","ExampleContainer","player","center","unknown",0]
+    ]
+  }]]);
+  payload.blocktok="1.3.0";
+  for(const flag of ["0","1",2,-1,null,{}]){
+    const invalid=structuredClone(payload);
+    invalid.events[1][6].nodes[0][6]=flag;
+    assert.equal((await submit(invalid,auto)).status,400);
+  }
+  assert.equal((await submit(payload,{...auto,"BlockTok-Consent":"denied"})).status,403);
+  assert.equal(issues.length,0);
+  const first=await submit(payload,auto);
+  assert.equal(first.status,201);
+  const receipt=await first.json();
+  assert.equal(receipt.rows,2);
+  assert.equal(receipt.published,true);
+  assert.match(issues[0].body,/visible, attached/);
+  assert.match(issues[0].body,/unknown, detached/);
+  const replay=await submit(payload,auto);
+  assert.equal(replay.status,200);
+  assert.deepEqual(await replay.json(),receipt);
+  const append=structuredClone(payload);
+  append.events[1][6].nodes[0][6]=true;
+  append.events[1][6].nodes[1][6]=false;
+  const next=await submit(append,{...auto,"BlockTok-Batch":"2"});
+  assert.equal(next.status,201);
+  assert.equal((await next.json()).issue,receipt.issue);
+  assert.equal(issues.length,1);
+  assert.equal(comments.length,1);
+});
