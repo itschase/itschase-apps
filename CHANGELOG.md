@@ -2,6 +2,8 @@
 
 ## 2026-12-13
 
+- Moved event, template and message update settings to one shared panel. Each project now shows its own destination without other projects’ webhooks. Save actions stay in the page flow so channel selection remains unobstructed.
+
 - Grouped Discard and Save changes together in the notifier editor so they stay aligned when a status message wraps. Channel assignment now explains when notifications still need to be enabled.
 
 - Centralized Cloudflare build notifications for Apps, EmoteDepot, Everfall Limited Watcher and Intendant. The Apps Worker handles all four queues and all four build states, including starts and cancellations for EmoteDepot.

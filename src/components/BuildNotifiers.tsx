@@ -292,7 +292,7 @@ function BotPicker({
         disabled={!channel}
         onClick={() => connect(guild, channel)}
       >
-        Use channel for all events
+        Use this channel
       </button>
     </div>
   );
@@ -407,7 +407,11 @@ export function BuildNotifiers() {
         for (const k of events) current.routes[k].hooks = [res.selected];
         set({ ...res, config: data.config });
         mark(true);
-        note(current.enabled ? "Channel assigned. Save changes to apply it." : "Channel assigned. Check Enabled to start notifications, then save.");
+        note(
+          current.enabled
+            ? "Channel assigned. Save changes to apply it."
+            : "Channel assigned. Check Enabled to start notifications, then save.",
+        );
         return;
       }
       const keepDraft = ["hook", "inspect"].includes(action) && dirty && data;
@@ -479,17 +483,13 @@ export function BuildNotifiers() {
     Object.assign(p, o);
     change();
   }
-  function add(copy?: Project) {
-    c.projects.push(
-      copy
-        ? {
-            ...structuredClone(copy),
-            worker: "",
-            name: copy.name + " copy",
-            enabled: false,
-          }
-        : project("", "", names[0]),
-    );
+  function add() {
+    const next = project("", "", defaults?.template || names[0]);
+    if (defaults) {
+      next.edit = defaults.edit;
+      for (const k of events) next.routes[k].on = defaults.routes[k].on;
+    }
+    c.projects.push(next);
     pick(c.projects.length - 1);
     open(true);
     tabTo(0);
@@ -504,17 +504,40 @@ export function BuildNotifiers() {
     tabTo(2);
     change();
   }
-  function assign(id: string, yes: boolean, k: EventName) {
-    const r = p.routes[k];
-    r.hooks = yes
-      ? [...new Set([...r.hooks, id])]
-      : r.hooks.filter((x) => x !== id);
-    change();
-  }
+  const destinations = (a: Project) =>
+    hooks.filter((h) => events.some((k) => a.routes[k].hooks.includes(h.id)));
+  const labelFor = (h: Hook) =>
+    (h.destination
+      ? h.destination.guild + " / #" + h.destination.channel
+      : h.name) + (h.enabled ? "" : " (paused)");
+  const assigned = destinations(p);
+  const defaults = c.projects[0];
   function move(i: number, j: number) {
     [t.fields[i], t.fields[j]] = [t.fields[j], t.fields[i]];
     change();
   }
+  const actionButtons = (
+    <div className="nb-actions">
+      <button
+        disabled={busy}
+        onClick={() => {
+          open(false);
+          pick(0);
+          choose(0);
+          request();
+        }}
+      >
+        Discard
+      </button>
+      <button
+        className="nb-primary"
+        disabled={busy || !!duplicate}
+        onClick={() => request("save", { config: c })}
+      >
+        Save changes
+      </button>
+    </div>
+  );
   const preview = (
     <aside className="nb-stack">
       <h3>Discord preview</h3>
@@ -613,33 +636,60 @@ export function BuildNotifiers() {
       )}
       {(msg || dirty || busy) && (
         <div className="nb-bar nb-row">
-          <span role="status">{msg || (busy ? "Working…" : "Unsaved changes")}</span>
-          {dirty && (
-            <div className="nb-actions">
-              <button disabled={busy}
-                onClick={() => {
-                  open(false);
-                  pick(0);
-                  choose(0);
-                  request();
-                }}
-              >
-                Discard
-              </button>
-              <button
-                className="nb-primary"
-                disabled={busy || !!duplicate}
-                onClick={() => request("save", { config: c })}
-              >
-                Save changes
-              </button>
-            </div>
-          )}
+          <span role="status">
+            {msg || (busy ? "Working…" : "Unsaved changes")}
+          </span>
+          {dirty && actionButtons}
         </div>
       )}
       <fieldset disabled={busy}>
         {tab === 0 && !edit && (
           <>
+            {defaults && (
+              <details className="nb-box">
+                <summary>
+                  Shared notification settings ·{" "}
+                  {events.filter((k) => defaults.routes[k].on).length} of 4
+                  events
+                </summary>
+                <div className="nb-stack">
+                  <p>
+                    These settings apply to every project. Each keeps its own
+                    Discord channel, name and profile picture.
+                  </p>
+                  <div className="nb-pair">
+                    {events.map((k) => (
+                      <div key={k}>
+                        {toggle("Build " + k, defaults.routes[k].on, (on) => {
+                          for (const a of c.projects) a.routes[k].on = on;
+                          change();
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                  {toggle(
+                    "Update the original message when the build finishes",
+                    defaults.edit,
+                    (value) => {
+                      for (const a of c.projects) a.edit = value;
+                      change();
+                    },
+                  )}
+                  {select(
+                    "Shared message template",
+                    defaults.template,
+                    names,
+                    (value) => {
+                      for (const a of c.projects) {
+                        a.template = value;
+                        for (const k of events) a.routes[k].template = "";
+                      }
+                      change();
+                    },
+                  )}
+                </div>
+              </details>
+            )}
             {c.projects.map((a, i) => {
               const last = history.find((h) => h.worker === a.worker);
               return (
@@ -662,8 +712,8 @@ export function BuildNotifiers() {
                       </small>
                     </h3>
                     <p>
-                      {a.worker} ·{" "}
-                      {events.filter((k) => a.routes[k].on).join(" / ")}
+                      {destinations(a).map(labelFor).join(", ") ||
+                        "Choose a Discord channel"}
                     </p>
                     <p>
                       {last
@@ -675,12 +725,6 @@ export function BuildNotifiers() {
                     </p>
                   </div>
                   <button
-                    aria-label={"Duplicate " + a.name}
-                    onClick={() => add(a)}
-                  >
-                    <Copy size={15} />
-                  </button>
-                  <button
                     onClick={() => {
                       pick(i);
                       open(true);
@@ -691,11 +735,6 @@ export function BuildNotifiers() {
                 </div>
               );
             })}
-            <p className="mt-5">
-              Only connected Cloudflare queues deliver events here. Saving a
-              notifier does not transfer an existing queue or create a build
-              trigger.
-            </p>
           </>
         )}
         {tab === 0 && edit && (
@@ -705,67 +744,61 @@ export function BuildNotifiers() {
                 <button onClick={() => open(false)}>← All notifiers</button>
                 {toggle("Enabled", p.enabled, (enabled) => patch({ enabled }))}
               </div>
-              <div className="nb-pair">
-                {input("Project name", p.name, (name) => patch({ name }))}
-                {input("Worker name", p.worker, (worker) => patch({ worker }))}
-              </div>
-              {duplicate ? (
+              <h3>{p.name || "New notifier"}</h3>
+              {duplicate && (
                 <p role="alert">
-                  This Worker already belongs to {duplicate.name}. Open that
-                  notifier instead of creating a duplicate.
+                  Worker already configured for {duplicate.name}.
                 </p>
-              ) : p.worker ? (
-                <p>Queue · {queueFor(p.worker)}</p>
-              ) : (
-                <p>
-                  Enter the exact Cloudflare Worker name, such as apps. Existing
-                  projects are under All notifiers.
-                </p>
+              )}
+              {(!p.worker || !data.config.projects[idx]?.name) && (
+                <p>Enter the project details below before saving.</p>
               )}
               <div className="nb-box nb-stack">
                 <h3>Discord destination</h3>
-                <BotPicker
-                  key={idx}
-                  connect={(guildId, channelId) => {
-                    if (
-                      events.some((k) => p.routes[k].hooks.length) &&
-                      !confirm(
-                        "Replace all existing event destinations for this notifier with this channel? You can review before saving.",
+                {assigned.map((h) => (
+                  <div key={h.id}>
+                    <strong>{labelFor(h)}</strong>
+                  </div>
+                ))}
+                <details
+                  key={assigned.map((h) => h.id).join(",")}
+                  open={!assigned.length}
+                >
+                  <summary>
+                    {assigned.length ? "Change channel" : "Choose a channel"}
+                  </summary>
+                  <BotPicker
+                    key={idx}
+                    connect={(guildId, channelId) => {
+                      if (
+                        events.some((k) => p.routes[k].hooks.length) &&
+                        !confirm(
+                          "Change this project's Discord channel? Save changes to confirm.",
+                        )
                       )
-                    )
-                      return;
-                    request("connect", { guildId, channelId });
-                  }}
-                />
-                <p>
-                  {hooks
-                    .filter((h) =>
-                      events.some((k) => p.routes[k].hooks.includes(h.id)),
-                    )
-                    .map((h) => h.name)
-                    .join(", ") || "No webhook assigned yet."}
-                </p>
-                <label>
-                  Assign to all four events
-                  <select
-                    value=""
-                    onChange={(e) => {
-                      if (e.target.value)
-                        events.forEach((k) => assign(e.target.value, true, k));
+                        return;
+                      request("connect", { guildId, channelId });
                     }}
-                  >
-                    <option value="">Select a saved webhook</option>
-                    {hooks.map((h) => (
-                      <option key={h.id} value={h.id}>
-                        {h.name}
-                        {h.enabled ? "" : " (paused)"}
-                      </option>
+                  />
+
+                  {hooks
+                    .filter(
+                      (h) =>
+                        !c.projects.some((a) => destinations(a).includes(h)),
+                    )
+                    .map((h) => (
+                      <button
+                        key={h.id}
+                        onClick={() => {
+                          for (const k of events) p.routes[k].hooks = [h.id];
+                          change();
+                        }}
+                      >
+                        Use {labelFor(h)}
+                      </button>
                     ))}
-                  </select>
-                </label>
-                <button onClick={() => tabTo(1)}>
-                  Add or edit a webhook →
-                </button>
+                  <button onClick={() => tabTo(1)}>Add a webhook URL →</button>
+                </details>
               </div>
               {input(
                 "Sender name · leave blank to inherit",
@@ -842,105 +875,74 @@ export function BuildNotifiers() {
                   Saving this notifier makes the selected image public, even if
                   the notifier is off.
                 </label>
-                {input("Production branch", p.branch, (branch) =>
-                  patch({ branch }),
-                )}
-                {input("GitHub owner/repo", p.repo, (repo) => patch({ repo }))}
               </div>
-              {input("Website", p.url, (url) => patch({ url }))}
-              {input("Build history URL · optional", p.history, (history) =>
-                patch({ history }),
-              )}
-              <div className="nb-pair">
-                {input("Include branches", p.include, (include) =>
-                  patch({ include }),
-                )}
-                {input("Exclude branches", p.exclude, (exclude) =>
-                  patch({ exclude }),
-                )}
-              </div>
-              <p>
-                Separate patterns with commas. Use * as a wildcard. Leave blank
-                for all branches.
-              </p>
-              {select("Project template", p.template, names, (template) =>
-                patch({ template }),
-              )}
-              <button
-                onClick={() => {
-                  choose(names.indexOf(p.template));
-                  tabTo(2);
-                }}
-              >
-                Edit shared sender, avatar and message →
-              </button>
-              {toggle(
-                "Update the start message when the build finishes",
-                p.edit,
-                (edit) => patch({ edit }),
-              )}
-              <h3>Event routing</h3>
-              {!hooks.length ? (
-                <button onClick={() => tabTo(1)}>
-                  Add a Discord webhook →
-                </button>
-              ) : (
-                hooks.map((h) => (
-                  <button
-                    key={h.id}
-                    onClick={() => events.forEach((k) => assign(h.id, true, k))}
-                  >
-                    Assign {h.name} to all events
-                  </button>
-                ))
-              )}
-              {events.map((k) => {
-                const r = p.routes[k];
-                return (
-                  <div className="nb-box nb-stack" key={k}>
-                    {toggle("Build " + k, r.on, (b) => {
-                      r.on = b;
-                      change();
-                    })}
-                    {select(
-                      "Template override",
-                      r.template,
-                      ["", ...names],
-                      (s) => {
-                        r.template = s;
-                        change();
-                      },
+              <details open={!p.worker || !p.name || !!duplicate}>
+                <summary>Project details and branch filters</summary>
+                <div className="nb-stack">
+                  <div className="nb-pair">
+                    {input("Project name", p.name, (name) => patch({ name }))}
+                    {input("Worker name", p.worker, (worker) =>
+                      patch({ worker }),
                     )}
-                    {hooks.map((h) => (
-                      <div key={h.id}>
-                        {toggle(
-                          h.name + (h.enabled ? "" : " (paused)"),
-                          r.hooks.includes(h.id),
-                          (b) => assign(h.id, b, k),
-                        )}
-                      </div>
-                    ))}
                   </div>
-                );
-              })}
-              <h3>Project variables</h3>
-              <Custom
-                key={idx}
-                vars={p.vars}
-                change={(vars) => patch({ vars })}
-              />
-              <button
-                onClick={() => {
-                  if (confirm("Remove this notifier from Apps?")) {
-                    c.projects.splice(idx, 1);
-                    pick(0);
-                    open(false);
-                    change();
-                  }
-                }}
-              >
-                Remove notifier
-              </button>
+                  {duplicate ? (
+                    <p role="alert">
+                      This Worker already belongs to {duplicate.name}. Open that
+                      notifier instead of creating a duplicate.
+                    </p>
+                  ) : p.worker ? (
+                    <p>Queue · {queueFor(p.worker)}</p>
+                  ) : (
+                    <p>
+                      Enter the exact Cloudflare Worker name, such as apps.
+                      Existing projects are under All notifiers.
+                    </p>
+                  )}
+
+                  <div className="nb-pair">
+                    {input("Production branch", p.branch, (branch) =>
+                      patch({ branch }),
+                    )}
+                    {input("GitHub owner/repo", p.repo, (repo) =>
+                      patch({ repo }),
+                    )}
+                  </div>
+                  {input("Website", p.url, (url) => patch({ url }))}
+                  {input("Build history URL · optional", p.history, (history) =>
+                    patch({ history }),
+                  )}
+                  <div className="nb-pair">
+                    {input("Include branches", p.include, (include) =>
+                      patch({ include }),
+                    )}
+                    {input("Exclude branches", p.exclude, (exclude) =>
+                      patch({ exclude }),
+                    )}
+                  </div>
+                  <p>
+                    Separate patterns with commas. Use * as a wildcard. Leave
+                    blank for all branches.
+                  </p>
+                  <h3>Project variables</h3>
+                  <Custom
+                    key={idx}
+                    vars={p.vars}
+                    change={(vars) => patch({ vars })}
+                  />
+                  <button
+                    onClick={() => {
+                      if (confirm("Remove this notifier from Apps?")) {
+                        c.projects.splice(idx, 1);
+                        pick(0);
+                        open(false);
+                        change();
+                      }
+                    }}
+                  >
+                    Remove notifier
+                  </button>
+                </div>
+              </details>
             </section>
             {preview}
           </div>
@@ -1310,6 +1312,7 @@ export function BuildNotifiers() {
           </section>
         )}
       </fieldset>
+      {dirty && <div className="mt-5">{actionButtons}</div>}
     </div>
   );
 }

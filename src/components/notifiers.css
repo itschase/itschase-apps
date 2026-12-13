@@ -143,9 +143,7 @@
   background: #121214;
 }
 .nb-bar {
-  position: sticky;
-  top: 68px;
-  z-index: 5;
+  position: static;
   align-items: center;
   margin-bottom: 18px;
   border-color: #824f27;
@@ -163,8 +161,8 @@
 }
 .nb aside {
   position: sticky;
-  top: 154px;
-  max-height: calc(100vh - 168px);
+  top: 82px;
+  max-height: calc(100vh - 96px);
   overflow: auto;
 }
 .nb-preview {
@@ -206,8 +204,8 @@
   .nb-row > label {
     flex-basis: 150px;
   }
-  .nb-bar {
-    top: 4px;
+  .nb-actions {
+    justify-content: flex-end;
   }
   .nb-pair {
     grid-template-columns: minmax(0, 1fr);
