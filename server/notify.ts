@@ -1,5 +1,6 @@
 import { BuildDiscord } from "./buildDiscord";
 import {
+  validStyle,
   queueFor,
   events,
   standard,
@@ -123,6 +124,14 @@ export function valid(c: Config, hooks: Hook[]) {
   try {
     if (
       JSON.stringify(c).length > 120000 ||
+      (c.statuses !== undefined &&
+        (!c.statuses ||
+          typeof c.statuses !== "object" ||
+          Array.isArray(c.statuses) ||
+          Object.entries(c.statuses).some(
+            ([key, value]) =>
+              !events.includes(key as EventName) || !validStyle(value),
+          ))) ||
       !validVars(c.vars) ||
       !c.templates.length ||
       !Array.isArray(c.projects) ||
@@ -189,7 +198,7 @@ export function valid(c: Config, hooks: Hook[]) {
         if (r.on)
           render(
             c.templates.find((t) => t.name === (r.template || p.template))!,
-            variables(p, sample(p, k), c.vars),
+            variables(p, sample(p, k), c.vars, "", false, c.statuses),
           );
       }
     }
@@ -521,6 +530,7 @@ export class NotifierStore {
             s.config.vars,
             h.name,
             test,
+            s.config.statuses,
           ),
           test,
         );

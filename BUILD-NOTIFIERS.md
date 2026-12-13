@@ -10,6 +10,10 @@
 4. Review **Enabled**. The overview’s **Shared notification settings** controls events, the template and message updates for all projects. Project details and branch filters are collapsed in the channel editor. Save changes. Pick an event and send a labeled test. Tests use active destinations even if the project is disabled. Check Discord and History before relying on a new route.
 5. For manual destinations use **Webhooks**. The owner can identify a channel, reveal its encrypted URL for a minute, copy it or rotate the credential. Removing a destination from Apps leaves the webhook in Discord. Never put webhook URLs in variables, logs, source or chat.
 
+## Status variables
+
+Open Variables and select Bot emojis for a build state, or paste a Unicode emoji, `<:name:id>` or `<a:name:id>` with the numeric Discord emoji ID. Refresh the list after uploading new application emojis to itsChase Apps. Save changes to apply the values across all projects. Reset restores a single event's defaults. Templates must reference {{build.status_emoji}}, {{build.status}} or {{build.color}} to use those overrides. The raw event key remains available as {{notification.event}}.
+
 ## Production inventory
 
 | Worker | Production branch | Queue | Previous consumer, disconnected |

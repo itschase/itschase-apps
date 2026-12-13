@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Cloud, Plus, ArrowUp, ArrowDown, Copy, Trash2 } from "lucide-react";
 import { api, apiJson, type MediaAssetMeta } from "@/lib/api";
 import {
+  validStyle,
   queueFor,
   events,
   project,
@@ -17,6 +18,7 @@ import {
   type Hook,
 } from "@shared/notifiers";
 import "./notifiers.css";
+import { BuildStatusVariables, EmojiText } from "./BuildStatusVariables";
 
 const endpoint = "/api/admin/build-notifiers";
 const emptyHook = { name: "", thread: "", id: "", enabled: true, url: "" };
@@ -140,7 +142,9 @@ function Preview({ template, values }: { template: Template; values: Vars }) {
           <small>APP</small>
         </div>
         {m.content && (
-          <div className="mt-2 whitespace-pre-wrap">{m.content}</div>
+          <div className="mt-2 whitespace-pre-wrap">
+            <EmojiText text={m.content} />
+          </div>
         )}
         {e && (
           <div
@@ -159,14 +163,20 @@ function Preview({ template, values }: { template: Template; values: Vars }) {
               />
             )}
             {e.author && <b>{e.author.name}</b>}
-            <div className="font-semibold text-sky-300">{e.title}</div>
-            <div className="whitespace-pre-wrap">{e.description}</div>
+            <div className="font-semibold text-sky-300">
+              <EmojiText text={e.title} />
+            </div>
+            <div className="whitespace-pre-wrap">
+              <EmojiText text={e.description} />
+            </div>
             <div className="flex flex-wrap gap-3">
               {e.fields.map((f, i) => (
                 <div key={i} className={f.inline ? "grow" : "w-full"}>
-                  <b>{f.name}</b>
+                  <b>
+                    <EmojiText text={f.name} />
+                  </b>
                   <br />
-                  {f.value}
+                  <EmojiText text={f.value} />
                 </div>
               ))}
             </div>
@@ -529,6 +539,10 @@ export function BuildNotifiers() {
     c.vars,
     hooks.find((h) => route.hooks.includes(h.id))?.name || "Discord",
     true,
+    c.statuses,
+  );
+  const invalidStatus = Object.values(c.statuses || {}).some(
+    (v) => !validStyle(v),
   );
   function change() {
     mark(true);
@@ -587,7 +601,7 @@ export function BuildNotifiers() {
       </button>
       <button
         className="nb-primary"
-        disabled={busy || !!duplicate}
+        disabled={busy || !!duplicate || invalidStatus}
         onClick={() => request("save", { config: c })}
       >
         Save changes
@@ -1235,6 +1249,13 @@ export function BuildNotifiers() {
         )}
         {tab === 3 && (
           <section className="nb-stack">
+            <BuildStatusVariables
+              styles={c.statuses || {}}
+              change={(styles) => {
+                c.statuses = styles;
+                change();
+              }}
+            />
             <h3>Global variables</h3>
             <p>
               Project values override global values with the same name. Keep

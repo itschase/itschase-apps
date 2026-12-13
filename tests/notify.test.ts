@@ -79,3 +79,25 @@ test("Bad routing cannot displace the active configuration", () => {
   c.templates.push(c.templates[0]);
   assert.ok(!valid(c, []));
 });
+
+test("Build status overrides are per-event and do not change routing", () => {
+  const c = initial();
+  c.statuses = { failed: { emoji: "<:broken:12345678901234567>", label: "Needs attention", color: "#cc3344" } };
+  assert.ok(valid(c, []));
+  for (const p of c.projects) {
+    const vars = variables(p, sample(p, "failed"), {}, "", false, c.statuses);
+    assert.equal(vars["build.status_emoji"], "<:broken:12345678901234567>");
+    assert.equal(vars["build.status"], "Needs attention");
+    assert.equal(vars["notification.event"], "build.failed");
+    assert.equal(variables(p, sample(p, "started"), {}, "", false, c.statuses)["build.status_emoji"], "🟡");
+  }
+  c.statuses.failed = { emoji: "<@12345678901234567>" };
+  assert.equal(valid(c, []), false);
+  c.statuses.failed = { color: "oops" };
+  assert.equal(valid(c, []), false);
+  c.statuses.failed = { emoji: "🚦" };
+  assert.equal(valid(c, []), true);
+  delete c.statuses.failed;
+  const p = c.projects[0];
+  assert.equal(variables(p, sample(p, "failed"), {}, "", false, c.statuses)["build.status_emoji"], "❌");
+});

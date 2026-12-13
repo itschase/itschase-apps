@@ -48,7 +48,37 @@ export type Project = {
   vars: Vars;
   routes: Record<EventName, { on: boolean; template: string; hooks: string[] }>;
 };
-export type Config = { projects: Project[]; templates: Template[]; vars: Vars };
+export type StatusStyle = { emoji?: string; label?: string; color?: string };
+export type StatusStyles = Partial<Record<EventName, StatusStyle>>;
+export type Config = {
+  projects: Project[];
+  templates: Template[];
+  vars: Vars;
+  statuses?: StatusStyles;
+};
+export const defaultEmoji = {
+  started: "🟡",
+  succeeded: "✅",
+  failed: "❌",
+  canceled: "⚪",
+};
+export const discordEmoji = /^<(a?):([a-zA-Z0-9_]{1,32}):(\d{15,22})>$/;
+export function validStyle(style: StatusStyle) {
+  if (!style || typeof style !== "object" || Array.isArray(style)) return false;
+  return Object.entries(style).every(([k, v]) => {
+    if (typeof v !== "string") return false;
+    if (k === "emoji")
+      return (
+        !v ||
+        discordEmoji.test(v) ||
+        (v.length <= 32 &&
+          !/[<>\r\n]/.test(v) &&
+          /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(v))
+      );
+    if (k === "color") return !v || /^#[0-9a-f]{6}$/i.test(v);
+    return k === "label" && v.length <= 64 && !/[\r\n]/.test(v);
+  });
+}
 export type Hook = {
   destination?: {
     guildId: string;
@@ -216,7 +246,9 @@ export function variables(
   globals: Vars,
   destination = "",
   test = false,
+  statuses: StatusStyles = {},
 ): Vars {
+  const style = statuses[b.event];
   const i = events.indexOf(b.event),
     repo = p.repo ? "https://github.com/" + p.repo : "";
   return {
@@ -228,9 +260,9 @@ export function variables(
     "project.url": p.url,
     "project.repository": p.repo,
     "project.production_branch": p.branch,
-    "build.status": b.event,
-    "build.status_emoji": ["🟡", "✅", "❌", "⚪"][i],
-    "build.color": colors[i],
+    "build.status": style?.label?.trim() || b.event,
+    "build.status_emoji": style?.emoji || defaultEmoji[b.event],
+    "build.color": style?.color || colors[i],
     "build.id": b.id,
     "build.id_short": b.id.slice(0, 8),
     "build.branch": b.branch,

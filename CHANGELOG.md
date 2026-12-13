@@ -2,6 +2,8 @@
 
 ## 2026-12-13
 
+- Added shared status emoji, label and color overrides per build event. Pick static or animated application emojis from the Discord bot or paste custom emoji markup. Existing templates keep their defaults until changed.
+
 - The Discord destination panel opens with the current server and channel selected, keeps their labels visible while loading, and lets you cancel a channel change before making a new webhook.
 
 - Moved event, template and message update settings to one shared panel. Each project now shows its own destination without other projects’ webhooks. Save actions stay in the page flow so channel selection remains unobstructed.

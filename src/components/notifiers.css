@@ -246,3 +246,45 @@
 .nb-destination-fields select {
   text-overflow: ellipsis;
 }
+.nb-status-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) auto minmax(0, 1fr) 72px;
+  align-items: end;
+  gap: 10px;
+}
+.nb-status-fields input[type="color"] {
+  height: 41px;
+  padding: 4px;
+  cursor: pointer;
+}
+.nb-emoji {
+  display: inline-block;
+  vertical-align: -0.22em;
+  height: 1.4em;
+  width: 1.4em;
+  object-fit: contain;
+}
+.nb-emoji-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 6px;
+  max-height: 220px;
+  overflow: auto;
+}
+.nb-emoji-list button {
+  justify-content: flex-start;
+}
+.nb-status-example {
+  border-left: 3px solid;
+  padding: 8px 12px;
+  background: #202225;
+  border-radius: 4px;
+}
+.nb p[role="alert"] {
+  color: #fda4af;
+}
+@media (max-width: 680px) {
+  .nb-status-fields {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}

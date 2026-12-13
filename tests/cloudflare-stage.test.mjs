@@ -45,6 +45,7 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
           if(request.method==="POST"){created++;return Response.json(managed)}
           return Response.json(created?[managed]:[]);
         }
+        if(url.pathname==="/api/v10/applications/10000000000000000/emojis")return Response.json({items:[{id:"77777777777777777",name:"green",animated:true,user:{id:"private"}},{id:"33333333333333333",name:"gray"}]});
         assert.equal(request.method,"GET");
         if (url.pathname === "/api/v10/users/@me") return Response.json({id:"55555555555555555",username:"test-bot"});
         if (url.pathname === "/api/v10/users/@me/guilds") return Response.json([
@@ -137,6 +138,9 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
   const apps=hook.config.projects[0];
   for(const route of Object.values(apps.routes))route.hooks=[hook.hooks[0].id];
   apps.enabled=true; apps.edit=true;
+  const emojiResponse=await write(endpoint,{action:"emojis"});
+  assert.deepEqual(await emojiResponse.json(),{emojis:["<:gray:33333333333333333>","<a:green:77777777777777777>"]});
+  hook.config.statuses={succeeded:{emoji:"<a:green:77777777777777777>",label:"passed",color:"#abcdef"}};
   const saved=await write(endpoint,{action:"save",revision:1,config:hook.config});
   assert.equal(saved.status,200);
   assert.equal((await write(endpoint,{action:"save",revision:1,config:hook.config})).status,400);
@@ -145,6 +149,8 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
   assert.match(posts[0].content,/Test only/);
   assert.deepEqual(posts[0].allowed_mentions.parse,[]);
   assert.equal(posts[0].username,"Apps Deployments");
+  assert.equal(posts[0].embeds[0].title,"<a:green:77777777777777777> Apps · Build passed");
+  assert.equal(posts[0].embeds[0].color,0xabcdef);
   const worker=await mf.getWorker();
   const build=async(kind,accountId="mock",buildUuid="fixture-123")=>worker.queue("apps-build-alerts",[{id:crypto.randomUUID(), timestamp:new Date(),attempts:1,body:{
     type:"cf.workersBuilds.worker.build."+kind,source:{type:"workersBuilds.worker",workerName:"apps"},metadata:{accountId},
@@ -155,6 +161,7 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
   assert.equal(posts.length,3);
   assert.deepEqual(methods,["POST","POST","PATCH"]);
   assert.equal(posts[2].content,"");
+  assert.equal(posts[2].embeds[0].title,posts[0].embeds[0].title);
   assert.equal((await snapshot()).history.length,3);
   limited=true;await build("failed");
   assert.equal((await snapshot()).history.find(x=>x.event==="failed").status,"Retryable");

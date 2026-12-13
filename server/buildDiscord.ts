@@ -48,6 +48,28 @@ export class BuildDiscord {
       );
     return (res.status === 204 ? null : await res.json()) as T;
   }
+  async emojis(appId: string) {
+    if (!snowflake.test(appId)) throw new Error("Invalid app ID");
+    const result = await this.request<{
+      items: {
+        id: string;
+        name: string;
+        animated?: boolean;
+        available?: boolean;
+      }[];
+    }>("/applications/" + appId + "/emojis");
+    return result.items
+      .filter(
+        (e) =>
+          e.available !== false &&
+          snowflake.test(e.id) &&
+          /^[a-zA-Z0-9_]{1,32}$/.test(e.name),
+      )
+      .map(
+        (e) => "<" + (e.animated ? "a" : "") + ":" + e.name + ":" + e.id + ">",
+      )
+      .sort((a, b) => a.split(":")[1].localeCompare(b.split(":")[1]));
+  }
   async channels(guild: string) {
     if (!snowflake.test(guild)) throw new Error("Select a Discord server.");
     const all = await this.request<Channel[]>("/guilds/" + guild + "/channels");

@@ -7,6 +7,7 @@ import receiver, { getManagedRelease, listReleasedBuilds } from "./worker.mjs";
 import { BUILD_PAIR, type Channels } from "./shared/blockTokConfig";
 export { BlockTokReportPublisher } from "./runtime.mjs";
 
+import { BuildDiscord } from "./server/buildDiscord";
 import { NotifierStore } from "./server/notify";
 import type { MessageBatch } from "@cloudflare/workers-types";
 export class BuildNotifications extends DurableObject {
@@ -25,6 +26,7 @@ interface SiteEnv {
   NOTIFIER_KEY:string;
   NOTIFIER_ACCOUNT:string;
   DISCORD_BOT_TOKEN:string;
+  DISCORD_CLIENT_ID:string;
   APPS_SITE_STATE: DurableObjectNamespace;
   APP_URL?: string;
   REPORTS?: unknown;
@@ -66,7 +68,13 @@ async function getPolicy(bindings: SiteEnv) {
   return result.state;
 }
 const app = createApp({
-  notifications:(...args)=>notifications(bindings).admin(...args),
+  notifications:async (...args)=>{
+    if(args[0]==="emojis"){
+      try{return {emojis:await new BuildDiscord(bindings.DISCORD_BOT_TOKEN).emojis(bindings.DISCORD_CLIENT_ID)}}
+      catch{return {error:"Unable to load bot emojis. Paste Discord emoji markup or use a standard emoji."}}
+    }
+    return notifications(bindings).admin(...args);
+  },
   ...dependencies, useLocalReceiver: false,
   managedBlockTok: {
     get: () => getPolicy(bindings),
