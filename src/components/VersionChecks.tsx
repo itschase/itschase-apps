@@ -5,7 +5,10 @@ import type { SamplePage } from "@shared/blockTokConfig";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-export function VersionChecks() {
+export function VersionChecks({ canEnable, onEnable }: {
+  canEnable: (pair: string) => boolean;
+  onEnable: (pair: string) => void;
+}) {
   const [cursors, setCursors] = React.useState<number[]>([]);
   const [page, setPage] = React.useState<SamplePage | null>(null);
   const [error, setError] = React.useState(false);
@@ -37,7 +40,11 @@ export function VersionChecks() {
     {page && (page.entries.length ? <ul className="divide-y divide-border rounded-lg border border-border">
       {page.entries.map(entry => <li key={entry.minute} className="flex flex-wrap justify-between gap-3 px-4 py-2.5 text-xs">
         <time className="text-muted-foreground" dateTime={new Date(entry.observedAt).toISOString()}>{dateTime.format(entry.observedAt)}</time>
-        <span className="font-mono">{entry.pair}</span>
+        <div className="flex items-center gap-3">
+          <span className="font-mono">{entry.pair}</span>
+          {canEnable(entry.pair) && <Button size="sm" variant="outline" onClick={() => onEnable(entry.pair)}
+            aria-label={"Review enabling automatic uploads for " + entry.pair}>Review enable</Button>}
+        </div>
       </li>)}
     </ul> : <p className="text-sm text-muted-foreground">{cursors.length ? "No older checks remain." : "No sampled checks in the last 24 hours."}</p>)}
     {(cursors.length > 0 || page?.nextBefore != null) && <nav aria-label="Version check pages" className="flex flex-wrap items-center justify-between gap-3">
