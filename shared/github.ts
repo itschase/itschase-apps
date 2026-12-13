@@ -21,6 +21,7 @@ export type Job = {
   retry: number;
 };
 export type Dashboard = {
+  webhook: {version:string;received:number;event:string}|null;
   configured: boolean;
   repos: Managed[];
   jobs: Job[];

@@ -1,3 +1,4 @@
+import { GitHubSetup } from "./GitHubSetup";
 import { useState, useEffect, useRef } from "react";
 import { GitBranch, Plus, CalendarClock } from "lucide-react";
 import type {
@@ -489,34 +490,7 @@ export function GitHubManagement() {
             )}
             {t === "Settings" && (
               <>
-                <div className="space-y-3">
-                  <h2 className="text-base font-medium">
-                    GitHub App ·{" "}
-                    {configured ? "Credentials configured" : "Setup required"}
-                  </h2>
-                  <p className="break-words text-pretty text-muted-foreground">
-                    Install a dedicated GitHub App with Actions read and write
-                    access on selected repositories. Store CLEANUP_APP_ID,
-                    CLEANUP_INSTALLATION_ID and CLEANUP_PRIVATE_KEY as Worker
-                    secrets.
-                  </p>
-                  <a
-                    className="mr-4 inline-block underline underline-offset-4"
-                    href="https://github.com/settings/apps/new"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Register a GitHub App
-                  </a>
-                  <a
-                    className="inline-block underline underline-offset-4"
-                    href="https://github.com/settings/installations"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Manage GitHub installations
-                  </a>
-                </div>
+                <GitHubSetup data={data} refresh={()=>void run()} update={webhook=>{serial.current++; setData(old=>old?{...old,webhook}:old)}}/>
                 <div className="space-y-4">
                   <h2 className="font-medium">Defaults for new repositories</h2>
                   <PolicyForm

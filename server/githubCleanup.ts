@@ -1,3 +1,4 @@
+import { GitHubWebhook } from "./githubWebhook";
 import type { SqlStorage } from "@cloudflare/workers-types";
 import type { Dashboard, Job, Managed, Policy } from "../shared/github";
 import { GitHubError, type Actions, type Run } from "./githubApp";
@@ -36,11 +37,13 @@ function valid(p: Policy) {
 }
 const initial: Policy = { days: 7, hour: 3, enabled: false };
 export class Cleanup {
+  readonly hook:GitHubWebhook;
   constructor(
     private db: Pick<SqlStorage, "exec">,
     private github: Actions,
     private wake: (when: number) => Promise<void>,
   ) {
+    this.hook=new GitHubWebhook(db);
     db.exec(
       "CREATE TABLE IF NOT EXISTS policies(id INTEGER PRIMARY KEY, data TEXT)",
     );
@@ -123,6 +126,7 @@ export class Cleanup {
   private snapshot(): Dashboard {
     return {
       configured: this.github.configured,
+      webhook:this.hook.status(),
       repos: this.repos(),
       defaults: this.defaults(),
       jobs: this.rows<Job>(
@@ -148,8 +152,10 @@ export class Cleanup {
     hour?: number;
     enabled?: boolean;
     offset?: number;
+    previous?:string|null;
   }) {
     const { action, id } = input;
+    if(action==="generateWebhook")return this.hook.generate(input.previous);
     if (action === "read") return this.snapshot();
     if (action === "older" && Number.isSafeInteger(input.offset))
       return {

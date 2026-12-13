@@ -21,6 +21,7 @@ export class BuildNotifications extends DurableObject {
   alarm(){return this.store.expire()}
 }
 function notifications(env:SiteEnv){return env.BUILD_NOTIFICATIONS.getByName("builds-v1") as unknown as BuildNotifications}
+import { deliver } from "./server/githubWebhook";
 import { Cleanup } from "./server/githubCleanup";
 import { Installation, type Credentials } from "./server/githubApp";
 
@@ -31,6 +32,7 @@ export class GitHubManagement extends DurableObject {
     this.service=new Cleanup(ctx.storage.sql,new Installation(bindings),when=>ctx.storage.setAlarm(when));
   }
   admin(input:Parameters<Cleanup["admin"]>[0]) { return this.service.admin(input) }
+  webhook(body:ArrayBuffer,signature:string,event:string){return this.service.hook.receive(body,signature,event)}
   alarm() { return this.service.alarm() }
 }
 
@@ -141,6 +143,15 @@ export default {
   },
   async fetch(request: Request, bindings: SiteEnv, ctx: ExecutionContext): Promise<Response> {
     const path = new URL(request.url).pathname;
+    if(path==="/api/github/webhook"){
+      return deliver(request,async (body,signature,event)=>{
+        const service=bindings.GITHUB_MANAGEMENT.getByName("github-v1") as unknown as GitHubManagement;
+        return service.webhook(body,signature,event);
+      });
+    }
+    if(path==="/github/setup"){
+      return new Response(null,{status:303,headers:{Location:"/admin/github?tab=settings","Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
+    }
     if (isReceiver(path)) {
       // Manual uploads and readiness do not depend on policy storage. Only routes
       // making an automatic-collection or update decision consult it.
