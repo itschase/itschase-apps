@@ -100,25 +100,29 @@ export function BlockTokConsole() {
       (pair.includes(buildSearch.trim()) || label.includes(buildSearch.trim().toLowerCase()));
   });
 
-  const handleAddPair = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (status?.policyReadOnly) return;
+  const stageUploadPair = (pair: string) => {
+    if (status?.policyReadOnly || saving) return;
     setPairError(null);
-    const pair = newPairInput.trim();
     if (!PAIR_REGEX.test(pair)) {
       setPairError("Use exact version:preview format (for example 1.2.75:0 or 1.2.75:2).");
       return;
     }
-    if (draftPairs.includes(pair)) {
+    if (isOn(pair, true)) {
       setPairError("That version:preview pair is already in the list.");
       return;
     }
-    if (draftPairs.length >= 32) {
+    if (pair !== latestPair && !draftSet.has(pair) && draftPairs.length >= 32) {
       setPairError("Allowlist supports at most 32 entries.");
       return;
     }
-    setDraftPairs((prev) => [...prev, pair].sort());
+    if (pair !== latestPair) setDraftPairs(prev => [...new Set([...prev, pair])].sort());
+    setDraftDenied(prev => prev.filter(value => value !== pair));
     setNewPairInput("");
+    return true;
+  };
+  const handleAddPair = (e: React.FormEvent) => {
+    e.preventDefault();
+    stageUploadPair(newPairInput.trim());
   };
 
   const handleConfirmAllowlist = async () => {
@@ -321,7 +325,22 @@ export function BlockTokConsole() {
           )}
         </div>
 
-        {status.managed ? <>
+          {status.managed && !status.policyReadOnly && (
+            <form onSubmit={handleAddPair} className="space-y-2">
+              <Label htmlFor="add-unreleased-build">Add an unreleased test build</Label>
+              <div className="flex max-w-md flex-col gap-2 sm:flex-row">
+                <Input id="add-unreleased-build" placeholder="1.3.1:0" value={newPairInput}
+                  onChange={event => { setNewPairInput(event.target.value); setPairError(null); }}
+                  aria-describedby="unreleased-build-help" autoComplete="off" spellCheck={false} />
+                <Button type="submit" variant="secondary" disabled={saving || !newPairInput.trim()}>Add build</Button>
+              </div>
+              <p id="unreleased-build-help" className="text-xs text-muted-foreground">
+                Enter the exact version and preview number. Use :0 for a stable-mode test build. Uploads start only after review and save, and only for users who opt in.
+              </p>
+              {pairError && <p role="alert" className="text-xs text-red-400">{pairError}</p>}
+            </form>
+          )}
+          {status.managed ? <>
           <div className="flex flex-col gap-3 sm:flex-row">
             <div className="flex-1">
               <Label htmlFor="release-search" className="sr-only">Search builds</Label>
@@ -430,7 +449,9 @@ export function BlockTokConsole() {
 
       <Separator />
 
-      {status.managed && <VersionChecks key={checksRevision} />}
+        {status.managed && <VersionChecks key={checksRevision}
+          canEnable={pair => !status.policyReadOnly && !saving && PAIR_REGEX.test(pair) && !isOn(pair, true)}
+          onEnable={pair => { if (stageUploadPair(pair)) setConfirmOpen(true); }} />}
 
       {/* Local-only request counts */}
       {!status.managed && <section className="space-y-4">
