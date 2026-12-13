@@ -438,10 +438,10 @@ const measurementCodes = new Set(["renderer", "signal", "evaluated", "skipped", 
 const visitId = value => Number.isInteger(value) && value >= 0 && value <= 1_000_000;
 
 function validStructure(extra, blocktok) {
-  // The 1.2.73 Objective-C serializer boxes its attachment comparison as
+  // Some shipped Objective-C serializers box their attachment comparison as
   // a numeric 0 or 1. It is a flag, not an identifier or a free-form value.
   const validAttachment = value => typeof value === "boolean" ||
-    ((blocktok === "1.2.73" || blocktok === "1.2.75" || blocktok === "1.2.76") && (value === 0 || value === 1));
+    ((blocktok === "1.2.73" || blocktok === "1.2.75" || blocktok === "1.2.76" || blocktok === "1.3.0") && (value === 0 || value === 1));
   return hasKeys(extra, "kind", "surface", "coverage", "nodes") && extra.kind === "ui" &&
     structureSurfaces.has(extra.surface) && coverageCodes.has(extra.coverage) &&
     Array.isArray(extra.nodes) && extra.nodes.length <= 12 && extra.nodes.every(node =>
