@@ -123,3 +123,15 @@ Retain the prior Worker version for recovery. Preserve all three Durable Object 
 
 [Configure Discord delivery](BUILD-NOTIFIERS.md) for all four Workers Builds event types.
 Use the production/apps branch for automated Apps deployments. Preserve the four queue consumers in wrangler.production.jsonc.
+
+## GitHub Management
+
+Open /admin/github as the configured Discord owner. Use the Cloudflare runtime for local integration testing. The standalone Express shell has no persistent scheduler. The GITHUB_MANAGEMENT SQLite Durable Object owns the policy, history, candidate queue and wake-up alarm independently of notifications and BlockTok.
+
+1. Register a private GitHub App for the repository owner. Set its homepage to the dashboard, disable webhooks and grant only Actions read and write plus automatic Metadata read access. Install it on selected repositories, initially itschase/BlockTok and itschase/ef-limited.
+2. Set CLEANUP_APP_ID (numeric App ID), CLEANUP_INSTALLATION_ID (numeric installation ID from GitHub installation settings) and CLEANUP_PRIVATE_KEY (generated PEM with real or escaped newlines) as secrets on the apps Worker. Never use the issue publishing token. For local testing, use an ignored .dev.vars file and a separate test installation.
+3. Check all in GitHub Management. Review eligible counts before enabling each daily policy under Actions Cleanup. The default is 03:00 America/New_York. The 02:00 hour is omitted because it disappears in spring. Changing retention requires a new scan. To add a repository, grant the app access on GitHub and select Add repository in Repositories.
+4. Manual and scheduled cleanup scan again using a fixed UTC cutoff at job start. They permanently delete entire completed workflow runs, including logs and associated artifacts. Release assets and workflow definitions are outside scope. Stop prevents further deletions after an in-flight request. A job interrupted after GitHub deletes a run but before local confirmation may count it as skipped. Counts reflect confirmed deletions only.
+5. For troubleshooting, review Activity Log. A failed job can be retried with a fresh scan. Rate limits with a retry time defer work automatically. Pause daily jobs before removing the installation. No key material is stored in job history.
+
+Run npm test, npm run stage:check and npm run test:stage-runtime for offline and simulated GitHub coverage.

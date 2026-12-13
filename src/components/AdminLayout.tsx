@@ -21,6 +21,7 @@ export function AdminLayout({
     { label: "Overview", path: "/admin" },
     { label: "Pages", path: "/admin/pages" },
     { label: "BlockTok", path: "/admin/blocktok" },
+    { label: "GitHub Management", path: "/admin/github" },
     { label: "Cloudflare Build Notifiers", path:"/admin/cloudflare-build-notifiers" },
     { label: "Discord", path: "/admin/discord" }
   ];

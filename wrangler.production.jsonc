@@ -23,6 +23,7 @@
   },
   "durable_objects": {
     "bindings": [
+      {"name":"GITHUB_MANAGEMENT","class_name":"GitHubManagement"},
       {"name":"BUILD_NOTIFICATIONS","class_name":"BuildNotifications"},
       {
         "name": "APPS_SITE_STATE",
@@ -54,6 +55,7 @@
     "APP_URL": "https://apps.itschase.workers.dev"
   },
   "exports": {
+    "GitHubManagement":{"type":"durable-object","storage":"sqlite"},
     "BuildNotifications":{"type":"durable-object","storage":"sqlite"},
     "BlockTokReportPublisher": {
       "type": "durable-object",

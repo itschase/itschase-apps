@@ -1,3 +1,4 @@
+import { generateKeyPairSync, verify } from "node:crypto";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -13,6 +14,9 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
   let created=0;
   const managed={type:1,id:"88888888888888888",channel_id:"77777777777777777",guild_id:"10000000000000001",user:{id:"55555555555555555"},token:"managed_mock_token_123456",name:"itsChase Apps Builds"};
   const posts=[],methods=[];let limited=false;
+  const {privateKey,publicKey}=generateKeyPairSync("rsa",{modulusLength:2048});
+  const removed=[];
+  const exampleRun={id:42,created_at:"2020-01-01T00:00:00Z",repository:{id:1490406458},status:"completed"};
   const start = () => new Miniflare(convertV4MiniflareOptions({
     resourcePersistencePath: storage,
     workers: [{
@@ -22,16 +26,29 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
     compatibilityDate: "2026-12-12",
     compatibilityFlags: ["nodejs_compat"],
     durableObjects: {
+      GITHUB_MANAGEMENT:{className:"GitHubManagement",useSQLite:true},
       BUILD_NOTIFICATIONS:{className:"BuildNotifications",useSQLite:true},
       APPS_SITE_STATE: { className: "AppsSiteState", useSQLite: true },
       BLOCKTOK_REPORT_PUBLISHER: { className: "BlockTokReportPublisher", useSQLite: true }
     },
     bindings: {
+      CLEANUP_APP_ID:"1122",CLEANUP_INSTALLATION_ID:"1234",
+      CLEANUP_PRIVATE_KEY:privateKey.export({format:"pem",type:"pkcs1"}),
       NOTIFIER_KEY:Buffer.alloc(32,1).toString("base64"),NOTIFIER_ACCOUNT:"mock",APP_URL: origin, DISCORD_CLIENT_ID: "10000000000000000", DISCORD_CLIENT_SECRET: "test-only",
       ADMIN_DISCORD_USER_ID: "99999999999999999", BLOCKTOK_AUTO_LOG_BUILDS: seed, DISCORD_BOT_TOKEN:"mock-bot"
     },
     outboundService: async (request) => {
       const url = new URL(request.url);
+      if(url.hostname==="api.github.com"&&url.pathname==="/app/installations/1234/access_tokens"){
+        const [header,body,sig]=request.headers.get("Authorization").slice(7).split(".");
+        assert.ok(verify("RSA-SHA256",Buffer.from(header+"."+body),publicKey,Buffer.from(sig,"base64url")));
+        return Response.json({token:"test-install",permissions:{actions:"write"},expires_at:new Date(Date.now()+3600000).toISOString()});
+      }
+      if(url.hostname==="api.github.com"&&url.pathname.startsWith("/repos/itschase/BlockTok/actions/runs")){
+        assert.equal(request.headers.get("Authorization"),"Bearer test-install");
+        if(request.method==="DELETE"){removed.push(url.pathname);return new Response(null,{status:204})}
+        return Response.json(url.pathname.endsWith("/42")?exampleRun:{workflow_runs:[exampleRun]});
+      }
       if(url.hostname==="discord.com"&&url.pathname.startsWith("/api/v10/webhooks/")){
         if(request.method==="GET")return Response.json(managed);
         methods.push(request.method); if(limited){limited=false;return new Response("",{status:429,headers:{"Retry-After":"15"}})}
@@ -126,6 +143,28 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
     method, headers: { ...auth, Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(input)
   });
   {
+  const github="/api/admin/github";
+  assert.equal((await call(github)).status,401);
+  assert.equal((await call(github,{method:"POST",headers:auth})).status,403);
+  const dashboard=await (await call(github,{headers:auth})).json();
+  assert.equal(dashboard.configured,true);
+  assert.equal(dashboard.repos.length,2);
+  assert.ok(dashboard.repos.every(r=>!r.enabled&&r.days===7));
+  assert.equal((await write(github,{action:"cleanup",id:0})).status,400);
+  assert.equal((await write(github,{action:"defaults",days:14,hour:3})).status,200);
+  for(const action of ["check","cleanup"]){
+    assert.equal((await write(github,{action,id:1490406458})).status,200);
+    let job;
+    for(let i=0;i<30;i++){
+      await new Promise(resolve=>setTimeout(resolve,400));
+      job=(await (await call(github,{headers:auth})).json()).jobs[0];
+      if(job.ended||job.retry)break;
+    }
+    assert.equal(job.status,"Completed",JSON.stringify(job));
+    assert.equal(job.eligible,1);
+    assert.equal(job.deleted,action==="check"?0:1);
+  }
+  assert.deepEqual(removed,["/repos/itschase/BlockTok/actions/runs/42"]);
   const endpoint="/api/admin/build-notifiers";
   assert.equal((await call(endpoint)).status,401);
   const snapshot=async()=> (await call(endpoint,{headers:auth})).json();
@@ -213,6 +252,9 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
   assert.equal((await call("/api/public/media/" + asset.id)).status, 404);
   await restart();
   assert.equal((await call("/api/admin/pages/" + page.id, { headers: auth })).status, 200);
+  const recovered=await (await call("/api/admin/github",{headers:auth})).json();
+  assert.equal(recovered.total,1);
+  assert.equal(recovered.defaults.days,14);
   const stored = await call("/api/admin/media/" + asset.id, { headers: auth });
   assert.equal(stored.status, 200);
   assert.deepEqual(Buffer.from(await stored.arrayBuffer()), bytes);

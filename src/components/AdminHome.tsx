@@ -3,6 +3,7 @@ import { ArrowRight } from "lucide-react";
 
 export function AdminHome({ onNavigate }: { onNavigate: (path: string) => void }) {
   const sections = [
+    { title: "GitHub Management", description: "Manage repositories, schedule Actions cleanup and review activity.", path: "/admin/github" },
     {
       title: "Pages",
       description: "Compose layouts, manage drafts, preview desktop and mobile, and publish revisions.",

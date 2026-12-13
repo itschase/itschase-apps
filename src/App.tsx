@@ -7,6 +7,7 @@ import { PublicShell } from "@/components/PublicShell";
 import { AdminLayout } from "@/components/AdminLayout";
 import { AdminHome } from "@/components/AdminHome";
 import { BlockEditorWorkspace } from "@/components/BlockEditorWorkspace";
+import { GitHubManagement } from "@/components/GitHubManagement";
 import { DiscordConsole } from "@/components/DiscordConsole";
 import { BuildNotifiers } from "@/components/BuildNotifiers";
 import { BlockTokConsole } from "@/components/BlockTokConsole";
@@ -252,7 +253,7 @@ export function App() {
           onNavigate={navigate}
           onSignOut={handleSignOut}
         >
-          {pathname === "/admin/cloudflare-build-notifiers" ? <BuildNotifiers /> : pathname === "/admin/blocktok" ? (
+          {pathname === "/admin/github" ? <GitHubManagement /> : pathname === "/admin/cloudflare-build-notifiers" ? <BuildNotifiers /> : pathname === "/admin/blocktok" ? (
             <BlockTokConsole />
           ) : pathname === "/admin/discord" ? (
             <DiscordConsole />

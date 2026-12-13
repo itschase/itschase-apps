@@ -21,7 +21,21 @@ export class BuildNotifications extends DurableObject {
   alarm(){return this.store.expire()}
 }
 function notifications(env:SiteEnv){return env.BUILD_NOTIFICATIONS.getByName("builds-v1") as unknown as BuildNotifications}
-interface SiteEnv {
+import { Cleanup } from "./server/githubCleanup";
+import { Installation, type Credentials } from "./server/githubApp";
+
+export class GitHubManagement extends DurableObject {
+  private service: Cleanup;
+  constructor(ctx: DurableObjectState, bindings: SiteEnv) {
+    super(ctx,bindings);
+    this.service=new Cleanup(ctx.storage.sql,new Installation(bindings),when=>ctx.storage.setAlarm(when));
+  }
+  admin(input:Parameters<Cleanup["admin"]>[0]) { return this.service.admin(input) }
+  alarm() { return this.service.alarm() }
+}
+
+interface SiteEnv extends Credentials {
+  GITHUB_MANAGEMENT: DurableObjectNamespace;
   BUILD_NOTIFICATIONS: DurableObjectNamespace;
   NOTIFIER_KEY:string;
   NOTIFIER_ACCOUNT:string;
@@ -68,6 +82,7 @@ async function getPolicy(bindings: SiteEnv) {
   return result.state;
 }
 const app = createApp({
+  github: input => (bindings.GITHUB_MANAGEMENT.getByName("github-v1") as unknown as GitHubManagement).admin(input),
   notifications:async (...args)=>{
     if(args[0]==="emojis"){
       try{return {emojis:await new BuildDiscord(bindings.DISCORD_BOT_TOKEN).emojis(bindings.DISCORD_CLIENT_ID)}}

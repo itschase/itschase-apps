@@ -46,6 +46,7 @@ const STATE_COOKIE_OPTIONS = {
 };
 
 export interface AppDependencies {
+  github?:(input:Parameters<import("./server/githubCleanup").Cleanup["admin"]>[0])=>Promise<object>;
   notifications?:(action:string,input:unknown,actor:string)=>Promise<object>;
   store?: AsyncFacade<CmsStore>;
   bot?: DiscordBotService;
@@ -589,6 +590,18 @@ export function createApp(deps: AppDependencies = {}) {
     res.setHeader("Cache-Control", "no-store");
     const status = await bot.getStatus();
     res.json(status);
+  });
+
+  app.all("/api/admin/github", async (req,res)=>{
+    res.setHeader("Cache-Control","no-store");
+    if(!await requireAdmin(req,res))return;
+    if(!["GET","POST"].includes(req.method)){res.sendStatus(405);return}
+    if(req.method==="POST"&&!requireOriginCsrf(req,res))return;
+    if(!deps.github){res.status(503).json({error:"Start the Cloudflare runtime to use GitHub Management."});return}
+    try{
+      const result=await deps.github(req.method==="GET"?{action:"read"}:req.body??{});
+      res.status("error" in result?400:200).json(result);
+    }catch{res.status(503).json({error:"GitHub Management unavailable. Check the installation, Actions write permission and Worker bindings."})}
   });
 
   // Owner-only notifier controls, including explicit credential reveal via same-origin POST.
