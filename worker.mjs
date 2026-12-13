@@ -116,7 +116,8 @@ const v3Details = new Set([
   "Auction structure observed; proof unavailable", "LIVE feed teaser",
   "Search Shop unsupported", "Search pager skipped after item or gesture changed",
   "BlockTok feedback", "Native feedback source", "Not interested", "Feedback choice unverified",
-  "TikTok verification visible"
+  "TikTok verification visible",
+  "LIVE choice: this stream", "LIVE choice: this creator", "LIVE choice: all streams"
 ]);
 const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
@@ -403,8 +404,8 @@ async function readReport(request, publication = "") {
     }
     body += decoder.decode();
     const report = JSON.parse(body);
-    return (publication ? validReportV3(report, publication) : validReport(report))
-      ? [200, report, body] : [400];
+    if (publication ? validReportV3(report, publication) : validReport(report)) return [200, report, body];
+    return [400, null, null, publication ? v3RejectedRows(report, publication) : null];
   } catch { return [400]; }
   finally { reader.releaseLock(); }
 }
@@ -479,6 +480,23 @@ function validReportV3(report, publication) {
   });
 }
 
+// Give the native client the positions of independently invalid rows so it
+// can keep the rest. Never return or log the payload, field values, or IDs.
+function v3RejectedRows(report, publication) {
+  if (!Array.isArray(report?.events) || report.events.length < 1 || report.events.length > 600 ||
+      !validReportV3({...report,events:[[0,"interruption","observed",0,[],0,null]]},publication)) return null;
+  const rejected = [];
+  let last = 0;
+  for (let index = 0; index < report.events.length; index++) {
+    const row = report.events[index];
+    if (!validReportV3({...report,events:[row]},publication) || row[0] < last) {
+      if (rejected.length === 64) return null;
+      rejected.push(index);
+    } else last = row[0];
+  }
+  return rejected.length ? rejected : null;
+}
+
 async function publishV3(request, env, ctx) {
   if (request.headers.has("Origin")) return json({ error: "native_client_required" }, 403);
   const visibility = request.headers.get("BlockTok-Report-Visibility");
@@ -492,8 +510,8 @@ async function publishV3(request, env, ctx) {
     key: (session ? "session:" : "report:") + (request.headers.get("CF-Connecting-IP") ?? "unknown")
   });
   if (!success) return json({ error: "try_later" }, 429, { "Retry-After": "60" });
-  const [status, report, body] = await readReport(request, session ? "session" : "manual");
-  if (!report) return json({ error: "invalid_report" }, status);
+  const [status, report, body, invalidRows] = await readReport(request, session ? "session" : "manual");
+  if (!report) return json({ error: "invalid_report", ...(invalidRows ? { invalidRows } : {}) }, status);
   if (session) {
     if (request.headers.get("BlockTok-Consent") !== "granted") return json({error:"automatic_logging_disabled"},403);
     const allowed = await autoLogAllowed(env, report.blocktok, request.headers.get("BlockTok-Preview") ?? "",request,ctx);

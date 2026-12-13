@@ -309,3 +309,25 @@ test("latest stable 1.3.0 LIVE structure reaches GitHub and retries acknowledge 
   assert.equal(issues.length,1);
   assert.equal(comments.length,1);
 });
+
+test("a mixed invalid diagnostic batch identifies only invalid row indexes without publishing", async t=>{
+  const {env,submit,issues,setLatest}=installFixture(t);
+  env.BLOCKTOK_MANAGED_POLICY={allowlist:[],channels:{stable:"latest",preview:"latest"}};
+  setLatest("v1.3.0");
+  const auto={"BlockTok-Report-Visibility":"public-session-v3","BlockTok-Consent":"granted","BlockTok-Preview":"0"};
+  const payload=report([
+    [0,"feedback","observed",1,["LIVE choice: this stream"],0,null],
+    [1,"shop","skipped",2,["unknown optional detail"],2,null],
+    [2,"shop","skipped",2,["Shop anchor owner mismatch","Search"],2,null]
+  ]);
+  payload.blocktok="1.3.0";
+  const failure=await submit(payload,auto);
+  assert.equal(failure.status,400);
+  assert.deepEqual(await failure.json(),{error:"invalid_report",invalidRows:[1]});
+  assert.equal(issues.length,0);
+  payload.events.splice(1,1);
+  const receipt=await submit(payload,auto);
+  assert.equal(receipt.status,201);
+  assert.equal((await receipt.json()).rows,2);
+  assert.equal(issues.length,1);
+});
