@@ -23,7 +23,7 @@ function installFixture(t) {
   const issues = [];
   const comments = [];
   const state = new Map();
-  let lose, deny, limit, inaccurate, latest;
+  let lose, deny, limit, inaccurate, latest, drop = 0, postAttempts = 0, listOverride;
   let now = Date.now();
   t.mock.method(Date,"now",()=>now);
   t.mock.method(globalThis,"fetch",async (route,init) => {
@@ -36,7 +36,12 @@ function installFixture(t) {
       });
     }
     const collection=route.includes("/comments")?comments:issues;
-    if (init.method==="GET") return Response.json(collection);
+    if (init.method==="GET") return listOverride?.(new URL(route), collection) ?? Response.json(collection);
+    postAttempts++;
+    if (collection===comments && drop>0) {
+      drop--;
+      throw new Error("synthetic interrupted GitHub write before publication");
+    }
     if (deny===collection) {
       deny=null;
       return Response.json({}, {status:429, headers:{"Retry-After":"75"}});
@@ -78,7 +83,8 @@ function installFixture(t) {
     }),env);
   }
   return { env, issues, comments, submit, setLatest:tag=>{latest=tag;}, lose:which=>{lose=which;}, deny:which=>{deny=which;}, limit:key=>{limit=key;},
-    inaccurate:which=>{inaccurate=which;}, advance:seconds=>{now+=seconds*1000;} };
+    inaccurate:which=>{inaccurate=which;}, advance:seconds=>{now+=seconds*1000;},
+    dropComments:n=>{drop=n;}, attempts:()=>postAttempts, listWith:fn=>{listOverride=fn;} };
 }
 
 test("explicit Flag restores visible public fields as inert issue text and rejects private or stale metadata", async t => {
@@ -172,6 +178,86 @@ test("long v3 reports publish every part in order across a rejected append",asyn
   assert.ok(pages.every(page=>Buffer.byteLength(page.body)<49000));
   const times=pages.flatMap(page=>Array.from(page.body.matchAll(/(\d+) ms \| search/g),m=>Number(m[1])));
   assert.deepEqual(times,events.map(event=>event[0]));
+});
+
+test("a stalled multipart comment can recover, then later automatic batches keep the original issue", async t => {
+  const f=installFixture(t);
+  const headers={"BlockTok-Report-Visibility":"public-session-v3","BlockTok-Preview":"0","BlockTok-Consent":"granted"};
+  const rows=Array.from({length:580},(_,i)=>[i,"search","settled",i+1,
+    ["UI class: Class"+"a".repeat(145)],1,null]);
+  const batch=report(rows);
+  f.dropComments(1);
+  assert.equal((await f.submit(batch,headers)).status,503);
+  assert.equal(f.issues.length,1);
+  assert.equal(f.comments.length,0);
+  assert.equal(f.attempts(),2);
+  f.advance(32);
+  assert.equal((await f.submit(batch,headers)).status,409);
+  assert.equal(f.attempts(),2);
+  f.advance(30);
+  assert.equal((await f.submit(batch,headers)).status,409);
+  assert.equal(f.attempts(),2,"two negative reads alone cannot bypass the visibility grace period");
+  f.advance(60);
+  const recovered=await f.submit(batch,headers);
+  assert.equal(recovered.status,201);
+  assert.equal((await recovered.json()).issue,10);
+  assert.equal(f.issues.length,1);
+  assert.deepEqual([...f.issues,...f.comments].flatMap(p =>
+    Array.from(p.body.matchAll(/(\d+) ms \| search/g),m=>Number(m[1]))),rows.map(row=>row[0]));
+  const count=f.comments.length;
+  assert.equal((await f.submit(batch,headers)).status,200);
+  assert.equal(f.comments.length,count);
+  const following=await f.submit(report([[600,"search","settled",601,[],1,null]]),
+    {...headers,"BlockTok-Batch":"2"});
+  assert.equal(following.status,201);
+  assert.equal((await following.json()).issue,10);
+});
+
+test("an ambiguous recovery never sends a second recovery write", async t => {
+  const f=installFixture(t);
+  const headers={"BlockTok-Report-Visibility":"public-session-v3","BlockTok-Preview":"0","BlockTok-Consent":"granted"};
+  assert.equal((await f.submit(report([[1,"search","settled",1,[],1,null]]),headers)).status,201);
+  const batch=report([[2,"search","settled",2,[],1,null]]);
+  const next={...headers,"BlockTok-Batch":"2"};
+  f.dropComments(2);
+  assert.equal((await f.submit(batch,next)).status,503);
+  f.advance(121);
+  assert.equal((await f.submit(batch,next)).status,409,"one well-aged negative scan still isn't enough");
+  f.advance(30);
+  assert.equal((await f.submit(batch,next)).status,503);
+  f.advance(121);
+  assert.equal((await f.submit(batch,next)).status,409);
+  f.advance(31);
+  assert.equal((await f.submit(batch,next)).status,409);
+  assert.equal(f.attempts(),3);
+  assert.equal(f.comments.length,0);
+});
+
+test("reconciliation follows complete pagination and refuses to replay an edited marker", async t => {
+  const f=installFixture(t);
+  const h={"BlockTok-Report-Visibility":"public-session-v3","BlockTok-Preview":"0","BlockTok-Consent":"granted"};
+  const one=report([[1,"search","settled",1,[],1,null]]);
+  const two=report([[2,"search","settled",2,[],1,null]]);
+  assert.equal((await f.submit(one,h)).status,201);
+  f.lose(f.comments);
+  const next={...h,"BlockTok-Batch":"2"};
+  assert.equal((await f.submit(two,next)).status,503);
+  f.listWith((url, entries) => {
+    assert.equal(url.searchParams.get("per_page"),"100");
+    return url.searchParams.get("page")==="1"
+      ? Response.json(Array.from({length:100},(_,i)=>({id:1000+i,body:"unrelated"})))
+      : Response.json(entries.map(e=>({...e,body:e.body.split("\n")[0]+"\nEdited"})));
+  });
+  f.advance(121);
+  for(let i=0;i<3;i++) {
+    assert.equal((await f.submit(two,next)).status,409);
+    f.advance(31);
+  }
+  assert.equal(f.comments.length,1);
+  assert.equal(f.attempts(),2);
+  f.listWith((url,entries)=>Response.json(entries.map(e=>({...e,body:e.body.replace(/\n/g,"\r\n")}))));
+  assert.equal((await f.submit(two,next)).status,201);
+  assert.equal(f.attempts(),2);
 });
 
 test("1.2.73 structure attachment scalars are compatible in manual and automatic reports", async t => {
