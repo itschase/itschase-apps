@@ -442,3 +442,47 @@ test("sessions reject disabled and legacy builds before durable storage or issue
   env.BLOCKTOK_AUTO_LOG_BUILDS="";
   assert.equal((await send("PATCH","1.2.51","2")).status,403);
 });
+
+test("only newer versions proved by successful owned iOS CI may auto-register", async t=>{
+  const tag="v1.3.2", p=testPreview("v1.3.2-preview.1");
+  const stable={...p,tag_name:tag,prerelease:false,html_url:p.html_url.replace("v1.3.2-preview.1",tag),
+    assets:p.assets.map(a=>({...a,browser_download_url:a.browser_download_url.replace("v1.3.2-preview.1",tag)}))};
+  const sha="a".repeat(40),foreign="b".repeat(40);
+  const owned={status:"completed",conclusion:"success",event:"pull_request",head_repository:{full_name:"itschase/BlockTok"},
+    repository:{full_name:"itschase/BlockTok"},path:".github/workflows/build.yml",head_sha:sha,updated_at:new Date().toISOString()};
+  let catalogCalls=0;
+  t.mock.method(globalThis,"fetch",async (url,init)=>{
+    assert.equal(init.redirect,"manual");
+    if(url.endsWith("/releases/latest"))return Response.json(stable);
+    if(url.includes("/actions/workflows/build.yml/runs?")){
+      catalogCalls++;
+      return Response.json({workflow_runs:[owned,{...owned,head_sha:foreign,head_repository:{full_name:"fork/BlockTok"}}]});
+    }
+    assert.equal(url,"https://api.github.com/repos/itschase/BlockTok/contents/VERSION?ref="+sha);
+    return Response.json({path:"VERSION",size:6,encoding:"base64",content:btoa("1.3.3\n")});
+  });
+  const state={allowlist:["1.3.0:0"],denied:["1.3.4:0"],channels:{stable:"latest",preview:"off"}};
+  const writes=[];
+  let denyAtWrite=false;
+  const env={BLOCKTOK_MANAGED_POLICY:state,
+    BLOCKTOK_REGISTER_VERIFIED_TEST:async(t,pair)=>{
+      writes.push([t,pair]);
+      if(denyAtWrite)return {...state,denied:[...state.denied,pair]};
+      state.allowlist.push(pair);return state;
+    }};
+  const get=async(v,p=0)=>(await worker.fetch(new Request(policyRoute+"?version="+v+"&preview="+p),env,{})).json();
+  assert.equal((await get("1.3.2")).collectLogs,true);
+  assert.equal((await get("1.3.0")).collectLogs,true);
+  assert.equal((await get("1.3.1")).collectLogs,false);
+  assert.equal((await get("1.3.4")).collectLogs,false);
+  assert.deepEqual(writes,[]);
+  assert.equal((await get("99.99.99")).collectLogs,false);
+  assert.equal((await get("1.3.3",1)).collectLogs,false);
+  assert.equal((await get("1.3.3")).collectLogs,true);
+  assert.equal((await get("1.3.3")).collectLogs,true);
+  assert.deepEqual(writes,[["v1.3.3","1.3.3:0"]]);
+  assert.equal(catalogCalls,1);
+  state.allowlist.pop();
+  denyAtWrite=true;
+  assert.equal((await get("1.3.3")).collectLogs,false);
+});

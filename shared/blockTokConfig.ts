@@ -17,6 +17,23 @@ export type PolicySample = { minute: number; observedAt: number; pair: string };
 export type SamplePage = { entries: PolicySample[]; nextBefore: number | null };
 export type PolicyState = { policy: ManagedPolicy; auditLog: PolicyAudit[] };
 
+// Internal only. The public Worker verifies the matching version using
+// the project's fixed, successful workflow on GitHub before calling this.
+export function registerVerifiedTestBuild(state: PolicyState, verifiedTag: string, checkedPair: string): PolicyState {
+  if (!RELEASE_TAG.stable.test(verifiedTag) || checkedPair !== verifiedTag.slice(1) + ":0") return state;
+  const before = state.policy;
+  if (before.allowlist.includes(checkedPair) || before.denied?.includes(checkedPair) || before.allowlist.length >= 32) return state;
+  const after = { ...before, revision: before.revision + 1, allowlist: [...before.allowlist, checkedPair].sort() };
+  const entry: PolicyAudit = {
+    id: crypto.randomUUID(), timestamp: new Date().toISOString(), actorId: "blocktok-release-verifier",
+    note: "Automatically registered a newer test build verified by the repository’s successful iOS workflow.",
+    before: before.allowlist, after: after.allowlist, added: [checkedPair], removed: [],
+    beforeDenied: before.denied ?? [], afterDenied: before.denied ?? [],
+    beforeChannels: before.channels, afterChannels: after.channels
+  };
+  return { policy: after, auditLog: [entry, ...state.auditLog].slice(0, 32) };
+}
+
 export type PolicyWrite = {
   expectedRevision: number; pairs: string[]; denied?: string[]; channels: Channels; note: string;
 };
