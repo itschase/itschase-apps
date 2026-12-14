@@ -1,4 +1,8 @@
 const WEEK_MS = 7 * 86400_000;
+const COMMENT_RECHECK_SECONDS = 30;
+const COMMENT_RECOVERY_GRACE_MS = 120_000;
+const MAX_RECONCILE_PAGES = 4;
+const PAGE_SIZE = 100;
 const retryHeaders = seconds => ({ "Retry-After": String(seconds) });
 const reply = (status, body, retry) => Response.json(body, {
   status, headers: { "Cache-Control": "no-store", ...(retry ? retryHeaders(retry) : {}) }
@@ -19,7 +23,8 @@ function github(env, url, body) {
 const validId = number => Number.isSafeInteger(number) && number > 0;
 
 function exactPublication(post, body, issue) {
-  return post?.body === body && (issue ? !post.pull_request && validId(post.number) : validId(post.id));
+  return typeof post?.body === "string" && post.body.replace(/\r\n/g, "\n") === body &&
+    (issue ? !post.pull_request && validId(post.number) : validId(post.id));
 }
 
 function githubBackoff(response) {
@@ -30,6 +35,35 @@ function githubBackoff(response) {
   const limited = response.status === 429 || response.status === 403;
   return { status: limited ? 429 : 503, seconds: Math.min(86400,
     Math.ceil(Math.max(limited ? 60 : 30, seconds || 0, reset || 0))) };
+}
+
+// Search the same allowlisted GitHub collection, never an arbitrary pagination URL.
+async function reconcile(env, target, since, marker, body, isIssue) {
+  for (let page = 1; page <= MAX_RECONCILE_PAGES; page++) {
+    const list = new URL(target);
+    list.searchParams.set("per_page", PAGE_SIZE);
+    list.searchParams.set("page", page);
+    list.searchParams.set("since", since);
+    if (isIssue) {
+      list.searchParams.set("state", "all");
+      list.searchParams.set("sort", "created");
+      list.searchParams.set("direction", "desc");
+    }
+    const response = await github(env, list.href);
+    if (!response.ok) return { backoff: githubBackoff(response) };
+    const entries = await response.json();
+    if (!Array.isArray(entries) || entries.length > PAGE_SIZE) return { incomplete: true };
+    const found = entries.find(entry => exactPublication(entry, body, isIssue));
+    if (found) return { found };
+    // A matching marker with edited/unexpected content is not proof of absence.
+    if (entries.some(entry => typeof entry?.body === "string" && entry.body.startsWith(marker.trimEnd()))) {
+      return { conflict: true };
+    }
+    if (entries.length < PAGE_SIZE && !/rel="next"/.test(response.headers.get("Link") ?? "")) {
+      return { absent: true };
+    }
+  }
+  return { incomplete: true };
 }
 
 // One coordinator per manual send or opted-in session. Persist publication
@@ -78,25 +112,37 @@ export class BlockTokDelivery {
       const createIssue = !saved.issue;
       const target = createIssue ? api : api + "/" + saved.issue + "/comments";
       if (pending.attemptedAt) {
-        // An uncertain write is reconciled by its marker. A miss is not evidence
-        // that GitHub failed to write, so never blindly re-post an ambiguous part.
         const since = new Date(pending.attemptedAt - 2000).toISOString();
-        let recent, items;
+        let result;
         try {
-          recent = await github(this.env, target + "?per_page=100&since=" + encodeURIComponent(since) +
-            (createIssue ? "&state=all&sort=created&direction=desc" : ""));
-          if (recent.ok) items = await recent.json();
+          result = await reconcile(this.env, target, since, start, body, createIssue);
         } catch {
-          return await retryPublication(503, 30);
+          pending.absentAt = 0;
+          return await retryPublication(503, COMMENT_RECHECK_SECONDS);
         }
-        if (!recent.ok) {
-          const backoff = githubBackoff(recent);
-          return await retryPublication(backoff.status, backoff.seconds);
+        if (result.found) {
+          if (createIssue) saved.issue = result.found.number;
+        } else {
+          if (!result.absent) pending.absentAt = 0;
+          if (result.backoff) return await retryPublication(result.backoff.status, result.backoff.seconds);
+
+          const checkedAt = Date.now();
+          // Never re-create an issue on an uncertain write. For a comment on a known issue,
+          // allow one recovery write only after two complete negative scans separated by
+          // backoff and a visibility grace period. Persist the allowance before the POST.
+          const recover = !createIssue && result.absent && !pending.recoveryUsed &&
+            pending.absentAt > 0 && checkedAt - pending.absentAt >= COMMENT_RECHECK_SECONDS * 1000 &&
+            checkedAt - pending.attemptedAt >= COMMENT_RECOVERY_GRACE_MS;
+          if (!recover) {
+            if (result.absent && !pending.absentAt) pending.absentAt = checkedAt;
+            return await retryPublication(409, COMMENT_RECHECK_SECONDS);
+          }
+          pending.recoveryUsed = true;
+          pending.attemptedAt = 0;
+          pending.absentAt = 0;
         }
-        const posted = Array.isArray(items) && items.find(item => exactPublication(item, body, createIssue));
-        if (!posted) return await retryPublication(409, 30);
-        if (createIssue) saved.issue = posted.number;
-      } else {
+      }
+      if (!pending.attemptedAt) {
         if (createIssue && !(await this.env.REPORT_LIMIT.limit({ key: "blocktok-issue-create:global" })).success) {
           return await retryPublication(429, 60);
         }
@@ -130,6 +176,8 @@ export class BlockTokDelivery {
       pending.posted = part + 1;
       pending.attemptedAt = 0;
       pending.retryAt = 0;
+      delete pending.recoveryUsed;
+      delete pending.absentAt;
       await this.storage.put("delivery", saved);
     }
     const receipt = { issue: saved.issue, sequence, digest, rows, published: true };
