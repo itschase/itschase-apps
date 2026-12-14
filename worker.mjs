@@ -345,6 +345,66 @@ async function stablePolicyUpdate(request,ctx,releaseToken) {
   }catch{return null;}
 }
 
+const OFFICIAL_BUILD_RUNS="https://api.github.com/repos/itschase/BlockTok/actions/workflows/build.yml/runs?status=success&event=pull_request&per_page=8";
+let testBuildCatalogMemory=null,testBuildCatalogPending=null;
+function policyVersionIsNewer(candidate,stable) {
+  if(!POLICY_VERSION.test(candidate)||!POLICY_VERSION.test(stable))return false;
+  const a=candidate.split(".").map(Number),b=stable.split(".").map(Number);
+  for(let i=0;i<3;i++)if(a[i]!==b[i])return a[i]>b[i];
+  return false;
+}
+async function verifiedTestBuilds(request,ctx) {
+  // Fixed cache key: random version probes cannot multiply GitHub fetches.
+  const cache=globalThis.caches?.default;
+  const key=new Request(new URL(POLICY_ROUTE+"/verified-test-builds-v1",request.url));
+  const lifetime=120_000,now=Date.now();
+  if(testBuildCatalogMemory?.until>now)return testBuildCatalogMemory.values;
+  if(testBuildCatalogPending)return testBuildCatalogPending;
+  const headers={Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2026-03-10",
+    "User-Agent":"BlockTok-Build-Verification"};
+  const get=url=>fetch(url,{method:"GET",redirect:"manual",signal:AbortSignal.timeout(4500),headers});
+  testBuildCatalogPending=(async()=>{
+    try {
+      const cached=cache&&await cache.match(key);
+      if(cached){
+        const verified=await cached.json();
+        if(Array.isArray(verified)&&verified.length<=8&&verified.every(v=>typeof v==="string"&&POLICY_VERSION.test(v))){
+          testBuildCatalogMemory={until:now+lifetime,values:verified};
+          return verified;
+        }
+      }
+    }catch{}
+    let values=[];
+    try {
+      const raw=await readPreviewReleases(await get(OFFICIAL_BUILD_RUNS));
+      const runs=Array.isArray(raw?.workflow_runs)?raw.workflow_runs.slice(0,8):[];
+      const unique=new Set();
+      for(const run of runs){
+        const completed=Date.parse(run?.updated_at);
+        if(run?.status!=="completed"||run.conclusion!=="success"||run.event!=="pull_request"||
+           run.head_repository?.full_name!=="itschase/BlockTok"||run.repository?.full_name!=="itschase/BlockTok"||
+           run.path!==".github/workflows/build.yml"||!/^[a-f0-9]{40}$/.test(run.head_sha)||
+           !Number.isFinite(completed)||completed>now||now-completed>7*86400000)continue;
+        unique.add(run.head_sha);
+      }
+      values=[...new Set((await Promise.all([...unique].map(async sha=>{
+        try{
+          const response=await get("https://api.github.com/repos/itschase/BlockTok/contents/VERSION?ref="+sha);
+          const version=await readPreviewReleases(response);
+          if(version?.path!=="VERSION"||version.encoding!=="base64"||!Number.isSafeInteger(version.size)||
+             version.size<1||version.size>32||typeof version.content!=="string"||version.content.length>64)return null;
+          const result=atob(version.content.replace(/\s/g,"")).trim();
+          return POLICY_VERSION.test(result)?result:null;
+        }catch{return null;}
+      }))).filter(Boolean))];
+      if(cache&&ctx)ctx.waitUntil(cache.put(key,json(values,200,{"Cache-Control":"public, max-age=120"})).catch(()=>{}));
+    }catch{}
+    testBuildCatalogMemory={until:now+lifetime,values};
+    return values;
+  })();
+  try{return await testBuildCatalogPending;}finally{testBuildCatalogPending=null;}
+}
+
 function policyLookupUnavailable() {
   return json({error:"policy_unavailable"},503,{"Retry-After":"30"});
 }
@@ -364,6 +424,21 @@ async function blockTokPolicy(request,env,ctx,url) {
     const response=await previewUpdate(request,ctx);
     if(response.ok)update=(await response.json()).preview??null;
   }catch{}
+  // Preserve stable/older rules. On a newer unlisted test build, the
+  // client version must match a recent successful build in the owned repo.
+  const policy=env.BLOCKTOK_MANAGED_POLICY,pair=version+":"+preview;
+  if(policy&&preview==="0"&&update?.prerelease===false&&
+     policyVersionIsNewer(version,update.tag_name.slice(1))&&
+     !policy.denied?.includes(pair)&&!policy.allowlist.includes(pair)&&
+     typeof env.BLOCKTOK_REGISTER_VERIFIED_TEST==="function"){
+    try{
+      if((await verifiedTestBuilds(request,ctx)).includes(version)){
+        const current=await env.BLOCKTOK_REGISTER_VERIFIED_TEST("v"+version,pair);
+        // Consult the serialized result; an owner disabling the build wins.
+        env=Object.assign(Object.create(env),{BLOCKTOK_MANAGED_POLICY:current});
+      }
+    }catch{return policyLookupUnavailable();}
+  }
   const collectLogs=await autoLogAllowed(env,version,preview,request,ctx,update);
   if(collectLogs===null)return policyLookupUnavailable();
   return json({schema:1,version,preview:Number(preview),collectLogs,update});

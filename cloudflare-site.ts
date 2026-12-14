@@ -64,6 +64,7 @@ export class AppsSiteState extends DurableObject {
   recordSample(pair: string) { return this.site.recordSample(pair); }
   alarm() { return this.site.expireBlockTokSamples(); }
   blockTokPolicy(...args: Parameters<DurableSiteState["blockTokPolicy"]>) { return this.site.blockTokPolicy(...args); }
+  registerVerifiedBlockTokTest(tag: string, pair: string) { return this.site.registerVerifiedBlockTokTest(tag, pair); }
   cms(...args: Parameters<DurableSiteState["cms"]>) { return this.site.cms(...args); }
   auth(...args: Parameters<DurableSiteState["auth"]>) { return this.site.auth(...args); }
 }
@@ -72,6 +73,7 @@ const bindings = env as unknown as SiteEnv;
 type ManagedRemote = {
   blockTokSamples(before?: number): ReturnType<DurableSiteState["blockTokSamples"]>;
   recordSample(pair: string): Promise<void>;
+  registerVerifiedBlockTokTest(tag: string, pair: string): Promise<ReturnType<DurableSiteState["registerVerifiedBlockTokTest"]>>;
   blockTokPolicy(...args: Parameters<DurableSiteState["blockTokPolicy"]>):
     Promise<ReturnType<DurableSiteState["blockTokPolicy"]>>;
 };
@@ -171,7 +173,12 @@ export default {
         }
         const { policy } = await getPolicy(bindings);
         if (policyQuery) ctx.waitUntil(state(bindings).recordSample(pair).catch(() => {}));
-        return receiver.fetch(request, Object.assign(Object.create(bindings), { BLOCKTOK_MANAGED_POLICY: policy }), ctx, policy.channels.preview);
+        return receiver.fetch(request, Object.assign(Object.create(bindings), {
+          BLOCKTOK_MANAGED_POLICY: policy,
+          BLOCKTOK_REGISTER_VERIFIED_TEST: policyQuery
+            ? (tag: string, checkedPair: string) => state(bindings).registerVerifiedBlockTokTest(tag, checkedPair)
+            : undefined
+        }), ctx, policy.channels.preview);
       } catch {
         return Response.json({ error: "policy_unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } });
       }

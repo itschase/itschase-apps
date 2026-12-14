@@ -1,4 +1,4 @@
-import { migratedPolicy, validWrite, type PolicyState } from "../shared/blockTokConfig";
+import { migratedPolicy, registerVerifiedTestBuild, validWrite, type PolicyState } from "../shared/blockTokConfig";
 import { createSampleTable, expireSamples, getSamplePage, nextSampleExpiry, putSample, SAMPLE_RETENTION_MS, type SampleSql } from "./blockTokSamples";
 import type { AuthStore } from "../server";
 import { createCmsStore, CmsConflictError, CmsNotFoundError, CmsValidationError, type CmsStore, type MediaAsset } from "./cmsStore";
@@ -88,9 +88,19 @@ export class DurableSiteState {
         beforeDenied: before.denied ?? [], afterDenied: after.denied,
         beforeChannels: before.channels, afterChannels: after.channels
       };
-      const next = { policy: after, auditLog: [entry, ...state.auditLog].slice(0, 32) };
+      const next = { ...state, policy: after, auditLog: [entry, ...state.auditLog].slice(0, 32) };
       kv.put(key, next);
       return { state: next, auditEntry: entry };
+    });
+  }
+
+  registerVerifiedBlockTokTest(tag: string, pair: string) {
+    return this.storage.transactionSync(() => {
+      const key = "blocktok:policy:v1";
+      const old = this.storage.kv.get<PolicyState>(key) ?? migratedPolicy(undefined);
+      const updated = registerVerifiedTestBuild(old, tag, pair);
+      if (updated !== old) this.storage.kv.put(key, updated);
+      return updated.policy;
     });
   }
 

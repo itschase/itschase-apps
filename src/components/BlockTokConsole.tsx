@@ -301,7 +301,7 @@ export function BlockTokConsole() {
               Automatic diagnostic uploads
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              The latest stable build is on by default. Switch off any build to override that default. Users still have to opt in; manual reports are unaffected.
+              The latest stable build is on by default. Newer test builds appear automatically after a version check if their iOS build passed in the BlockTok repository. Switch off a build to stop automatic uploads. Users still have to opt in; manual reports are unaffected.
             </p>
           </div>
           {(hasAllowlistDiff || hasChannelDiff) && (

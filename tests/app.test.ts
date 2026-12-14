@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { createSampleTable, putSample, getSamplePage, expireSamples, nextSampleExpiry, SAMPLE_RETENTION_MS, type SampleSql } from "../server/blockTokSamples";
 import test from "node:test";
+import { migratedPolicy, registerVerifiedTestBuild } from "../shared/blockTokConfig";
 import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -410,4 +411,18 @@ test("version checks page newest-first, deduplicate minutes, and expire at exact
     assert.equal(nextSampleExpiry(sql),now+60000);
     assert.equal(expireSamples(sql,now+60000+SAMPLE_RETENTION_MS),null);
   } finally { db.close(); }
+});
+
+test("automatic test registration is exact, idempotent and preserves owner decisions", () => {
+  const base=migratedPolicy("1.3.0:0");
+  base.policy.denied=["1.3.4:0"];
+  const added=registerVerifiedTestBuild(base,"v1.3.3","1.3.3:0");
+  assert.deepEqual(added.policy.allowlist,["1.3.0:0","1.3.3:0"]);
+  assert.deepEqual(added.policy.denied,["1.3.4:0"]);
+  assert.equal(added.policy.revision,base.policy.revision+1);
+  assert.equal(added.auditLog[0].actorId,"blocktok-release-verifier");
+  assert.strictEqual(registerVerifiedTestBuild(added,"v1.3.3","1.3.3:0"),added);
+  assert.strictEqual(registerVerifiedTestBuild(added,"v1.3.4","1.3.4:0"),added);
+  assert.strictEqual(registerVerifiedTestBuild(added,"v1.3.3","1.3.3:1"),added);
+  assert.strictEqual(registerVerifiedTestBuild(added,"v1.3.4-preview.1","1.3.4:0"),added);
 });
