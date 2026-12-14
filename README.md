@@ -1,6 +1,7 @@
 # itschase-apps
 
-![Platform: Cloudflare Workers](https://img.shields.io/badge/Platform-Cloudflare%20Workers-6D4292?style=for-the-badge&labelColor=24283B&logo=cloudflare&logoColor=white)
+[![Use: Serve app APIs](https://img.shields.io/badge/Use-Serve%20app%20APIs-6D4292?style=for-the-badge&labelColor=24283B&logo=typescript&logoColor=white)](#blocktok-schema-3)
+[![Deploy: Cloudflare Workers](https://img.shields.io/badge/Deploy-Cloudflare%20Workers-9A4C17?style=for-the-badge&labelColor=24283B&logo=cloudflare&logoColor=white)](wrangler.toml)
 [![Docs: BlockTok schema 3](https://img.shields.io/badge/Docs-BlockTok%20schema%203-49566D?style=for-the-badge&labelColor=24283B)](#blocktok-schema-3)
 [![Reporting: Per-build opt-in](https://img.shields.io/badge/Reporting-Per--build%20opt--in-176B70?style=for-the-badge&labelColor=24283B)](#per-build-diagnostics-and-update-policy)
 [![kofi: buy me a coffee](https://img.shields.io/badge/kofi-buy%20me%20a%20coffee-blue?style=for-the-badge)](https://ko-fi.com/itschase)
