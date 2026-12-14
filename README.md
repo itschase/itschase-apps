@@ -3,6 +3,7 @@
 ![Platform: Cloudflare Workers](https://img.shields.io/badge/Platform-Cloudflare%20Workers-6D4292?style=for-the-badge&labelColor=24283B&logo=cloudflare&logoColor=white)
 [![Docs: BlockTok schema 3](https://img.shields.io/badge/Docs-BlockTok%20schema%203-49566D?style=for-the-badge&labelColor=24283B)](#blocktok-schema-3)
 [![Reporting: Per-build opt-in](https://img.shields.io/badge/Reporting-Per--build%20opt--in-176B70?style=for-the-badge&labelColor=24283B)](#per-build-diagnostics-and-update-policy)
+[![Support Chase on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20Chase-A83B55?style=for-the-badge&logo=kofi&logoColor=white&labelColor=24283B)](https://ko-fi.com/itschase)
 
 Shared services for itschase apps. The first service receives opt-in BlockTok diagnostic reports at `POST /api/blocktok/v1/reports` and lists them in the private `/blocktok/inbox/`.
 
