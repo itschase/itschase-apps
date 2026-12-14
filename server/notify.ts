@@ -1,5 +1,6 @@
 import { BuildDiscord } from "./buildDiscord";
 import {
+  sharedSettings,
   validStyle,
   queueFor,
   events,
@@ -197,7 +198,7 @@ export function valid(c: Config, hooks: Hook[]) {
           return false;
         if (r.on)
           render(
-            c.templates.find((t) => t.name === (r.template || p.template))!,
+            c.templates.find((t) => t.name === c.projects[0].template)!,
             variables(p, sample(p, k), c.vars, "", false, c.statuses),
           );
       }
@@ -232,7 +233,11 @@ export class NotifierStore {
     const row = this.sql
       .exec("SELECT data FROM settings WHERE id=1")
       .toArray()[0];
-    if (row) return JSON.parse(String(row.data));
+    if (row) {
+      const saved: State = JSON.parse(String(row.data));
+      sharedSettings(saved.config);
+      return saved;
+    }
     return { config: initial(), hooks: [], revision: 0 };
   }
   snapshot() {
@@ -376,7 +381,7 @@ export class NotifierStore {
         return error(
           "Check worker names, templates and destinations for enabled events.",
         );
-      s.config = input.config;
+      s.config = sharedSettings(input.config);
     } else if (action === "hook") {
       const old = s.hooks.find((h) => h.id === input.id);
       if (
@@ -469,7 +474,7 @@ export class NotifierStore {
   ) {
     const route = p.routes[b.event],
       t = s.config.templates.find(
-        (t) => t.name === (route.template || p.template),
+        (t) => t.name === s.config.projects[0].template,
       )!;
     let retry = 0;
     for (const h of s.hooks.filter(
@@ -539,29 +544,17 @@ export class NotifierStore {
           ),
           test,
         );
-        const target =
-          p.edit &&
-          (!test || b.id.startsWith("notifier-test-")) &&
-          b.event !== "started"
-            ? String(this.row(base + ":started")?.message || "")
-            : "";
-        const post = (id: string) =>
-          fetch(
-            url +
-              (id ? "/messages/" + id : "") +
-              "?wait=true" +
-              (h.thread ? "&thread_id=" + h.thread : ""),
-            {
-              method: id ? "PATCH" : "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(data),
-              redirect: "manual",
-              signal: AbortSignal.timeout(10000),
-            },
-          );
-        let res = await post(target);
-        if (target && res.status === 404) res = await post("");
-        d.detail = (target && res.ok ? "Update · " : "") + "HTTP " + res.status;
+        const res = await fetch(
+          url + "?wait=true" + (h.thread ? "&thread_id=" + h.thread : ""),
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(data),
+            redirect: "manual",
+            signal: AbortSignal.timeout(10000),
+          },
+        );
+        d.detail = "HTTP " + res.status;
         if (res.ok) {
           d.status = "Delivered";
           const json = (await res.json().catch(() => null)) as {

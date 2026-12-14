@@ -197,7 +197,14 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
   assert.equal(JSON.stringify(hook).includes(token),false);
   const apps=hook.config.projects[0];
   for(const route of Object.values(apps.routes))route.hooks=[hook.hooks[0].id];
-  apps.enabled=true; apps.edit=true;
+  for(const project of hook.config.projects){
+    project.enabled=true;project.edit=true;
+    if(project.worker!=="apps")project.template="Legacy Intendant";
+    for(const route of Object.values(project.routes)){
+      route.hooks=[hook.hooks[0].id];
+      route.template="Compact";
+    }
+  }
   const emojiResponse=await write(endpoint,{action:"emojis"});
   assert.deepEqual(await emojiResponse.json(),{emojis:["<:gray:33333333333333333>","<a:green:77777777777777777>"]});
   hook.config.statuses={succeeded:{emoji:"<a:green:77777777777777777>",label:"passed",color:"#abcdef"}};
@@ -210,7 +217,8 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
   assert.match(posts[0].content,/Test only/);
   assert.deepEqual(posts[0].allowed_mentions.parse,[]);
   assert.equal(posts[0].username,"Apps Deployments");
-  assert.equal(posts[0].embeds[0].title,"<a:green:77777777777777777> Apps · Build passed");
+  assert.equal(posts[0].embeds[0].author.name,"Apps · Build passed");
+  assert.equal(posts[0].embeds[0].author.icon_url,"https://cdn.discordapp.com/emojis/77777777777777777.webp?size=64&animated=true");
   assert.equal(posts[0].embeds[0].color,0xabcdef);
   const worker=await mf.getWorker();
   const build=async(kind,accountId="mock",buildUuid="fixture-123")=>worker.queue("apps-build-alerts",[{id:crypto.randomUUID(), timestamp:new Date(),attempts:1,body:{
@@ -220,9 +228,9 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
   await build("started","wrong");assert.equal(posts.length,1);
   await build("started");await build("succeeded");await build("succeeded");
   assert.equal(posts.length,3);
-  assert.deepEqual(methods,["POST","POST","PATCH"]);
+  assert.deepEqual(methods,["POST","POST","POST"]);
   assert.equal(posts[2].content,"");
-  assert.equal(posts[2].embeds[0].title,posts[0].embeds[0].title);
+  assert.deepEqual(posts[2].embeds[0].author,posts[0].embeds[0].author);
   assert.equal((await snapshot()).history.length,3);
   limited=true;await build("failed");
   assert.equal((await snapshot()).history.find(x=>x.event==="failed").status,"Retryable");
@@ -232,8 +240,34 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
   const retry=await (await write(endpoint,{action:"retry",revision:2,key:failed.key})).json();
   assert.deepEqual(retry.deliveries.map(d=>[d.key,d.attempts,d.status]),[[failed.key,3,"Delivered"]]);
   for (const kind of ["started","canceled"]) await build(kind,"mock","notifier-test-123");
-  assert.deepEqual(methods.slice(-2),["POST","PATCH"]);
+  assert.deepEqual(methods.slice(-2),["POST","POST"]);
   assert.match(posts.at(-1).content,/Test only/);
+  const normalized=(await snapshot()).config;
+  for(const project of normalized.projects){
+    assert.equal(project.edit,false);
+    assert.equal(project.template,"Standard");
+    const queue=(project.worker==="everfall-limited-watcher"?"everfall":project.worker)+"-build-alerts";
+    for(const kind of ["started","succeeded","failed","canceled"]){
+      assert.equal(project.routes[kind].template,"");
+      const before=posts.length;
+      const sample=await write(endpoint,{action:"test",revision:2,worker:project.worker,event:kind});
+      assert.equal(sample.status,200);
+      await worker.queue(queue,[{id:crypto.randomUUID(),timestamp:new Date(),attempts:1,body:{
+        type:"cf.workersBuilds.worker.build."+kind,source:{type:"workersBuilds.worker",workerName:project.worker},metadata:{accountId:"mock"},
+        payload:{buildUuid:"all-statuses",buildTriggerMetadata:{branch:project.branch,commitHash:"abc12345678"}}
+      }}]);
+      assert.equal(posts.length,before+2);
+      for(const post of posts.slice(before)){
+        assert.equal(post.username,project.name+" Deployments");
+        const embed=post.embeds[0];
+        if(kind==="succeeded"){
+          assert.equal(embed.author.name,project.name+" · Build passed");
+          assert.match(embed.author.icon_url,/77777777777777777/);
+        }else assert.ok(embed.title.endsWith(project.name+" · Build "+kind));
+      }
+    }
+  }
+  assert.ok(methods.every(m=>m==="POST"));
   const guildId=managed.guild_id,channelId=managed.channel_id;
   const channels=await (await write(endpoint,{action:"channels",guildId})).json();
   assert.deepEqual(channels.channels.map(c=>c.name),["builds"]);

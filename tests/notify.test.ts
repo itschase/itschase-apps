@@ -14,7 +14,7 @@ test("Existing queue names and source identity are preserved", () => {
   const config = initial();
   assert.ok(valid(config, []));
   for (const p of config.projects) {
-    assert.equal(p.edit, true);
+    assert.equal(p.edit, false);
     assert.equal(p.enabled, false);
     for (const event of events) assert.equal(p.routes[event].on, true);
   }
@@ -100,4 +100,25 @@ test("Build status overrides are per-event and do not change routing", () => {
   delete c.statuses.failed;
   const p = c.projects[0];
   assert.equal(variables(p, sample(p, "failed"), {}, "", false, c.statuses)["build.status_emoji"], "❌");
+});
+
+test("Discord status icons use the selected emoji for every project and event", () => {
+  const config = initial();
+  const statuses = Object.fromEntries(events.map((event, index) => [
+    event, { emoji: "<:status_" + index + ":1234567890123456" + index + ">" },
+  ]));
+  for (const p of config.projects) {
+    for (const [index, event] of events.entries()) {
+      const v = variables(p, sample(p, event), {}, "Discord", false, statuses);
+      const live = render(standard, v);
+      assert.deepEqual(render(standard, v, true).embeds, live.embeds);
+      assert.equal(live.embeds[0].author?.name, p.name + " · Build " + event);
+      assert.equal(live.embeds[0].author?.icon_url,
+        "https://cdn.discordapp.com/emojis/1234567890123456" + index + ".webp?size=64");
+      assert.equal(live.embeds[0].title, undefined);
+      const branded = render({ ...standard, author: "Build bot" }, v);
+      assert.equal(branded.embeds[0].author?.name, "Build bot");
+      assert.equal(branded.embeds[0].thumbnail?.url, live.embeds[0].author?.icon_url);
+    }
+  }
 });

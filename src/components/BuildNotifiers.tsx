@@ -163,7 +163,19 @@ function Preview({ template, values }: { template: Template; values: Vars }) {
                 src={e.thumbnail.url}
               />
             )}
-            {e.author && <b>{e.author.name}</b>}
+            {e.author && (
+              <div className="flex items-center gap-2 font-semibold">
+                {e.author.icon_url && (
+                  <img
+                    className="size-5"
+                    referrerPolicy="no-referrer"
+                    alt=""
+                    src={e.author.icon_url}
+                  />
+                )}
+                {e.author.name}
+              </div>
+            )}
             <div className="font-semibold text-sky-300">
               <EmojiText text={e.title} />
             </div>
@@ -601,8 +613,7 @@ export function BuildNotifiers() {
     active =
       tab === 2
         ? t
-        : c.templates.find((t) => t.name === (route.template || p.template)) ||
-          t;
+        : c.templates.find((t) => t.name === c.projects[0]?.template) || t;
   const vals = variables(
     p,
     sample(p, event),
@@ -626,7 +637,6 @@ export function BuildNotifiers() {
   function add() {
     const next = project("", "", defaults?.template || names[0]);
     if (defaults) {
-      next.edit = defaults.edit;
       for (const k of events) next.routes[k].on = defaults.routes[k].on;
     }
     c.projects.push(next);
@@ -812,14 +822,10 @@ export function BuildNotifiers() {
                       </div>
                     ))}
                   </div>
-                  {toggle(
-                    "Update the original message when the build finishes",
-                    defaults.edit,
-                    (value) => {
-                      for (const a of c.projects) a.edit = value;
-                      change();
-                    },
-                  )}
+                  <p>
+                    Each selected build status posts a separate Discord message.
+                    Tests use the same shared template.
+                  </p>
                   {select(
                     "Shared message template",
                     defaults.template,

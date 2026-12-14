@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-14
+
+- Each build status now posts a separate Discord message. Live notifications, tests and resends share the same template across projects, even for configurations saved with the previous update setting or event overrides.
+- Custom status emojis in standard embed headings now use the Discord-hosted image as the heading icon. Previews use the same rendering path, including for imported webhooks.
+
 ## 2026-12-13
 
 - GitHub Management Settings now walks through app registration, installation, Worker secrets and connection testing. Owners can generate and replace a webhook secret, copy the setup and webhook URLs, and verify the latest signed delivery without triggering cleanup.

@@ -142,7 +142,7 @@ export function project(
     branch: "main",
     history: "",
     enabled: false,
-    edit: true,
+    edit: false,
     include: "",
     exclude: "",
     vars: {},
@@ -154,6 +154,18 @@ export function project(
     },
   };
 }
+// The first project's template is the value shown by Shared notification settings.
+// Normalize older snapshots and imports without changing destinations or branding.
+export function sharedSettings(config: Config) {
+  const template = config.projects[0]?.template;
+  for (const p of config.projects) {
+    p.edit = false;
+    p.template = template;
+    for (const k of events) p.routes[k].template = "";
+  }
+  return config;
+}
+
 export function initial(): Config {
   const emote = project("emotedepot", "EmoteDepot");
   emote.repo = "itschase/emotedepot";
@@ -170,7 +182,7 @@ export function initial(): Config {
   apps.branch = "production/apps";
   const legacy = {
     ...standard,
-    title: "Cloudflare build {{build.status}}",
+    title: "{{build.status_emoji}} Cloudflare build {{build.status}}",
     footer: "",
     fields: [
       { name: "Project", value: "{{project.name}}", inline: false },
@@ -201,7 +213,7 @@ export function initial(): Config {
       {
         ...standard,
         name: "Failure alert",
-        title: "{{project.name}} · Build failed",
+        title: standard.title,
         color: colors[2],
         description: "{{git.message}}",
       },
@@ -220,7 +232,7 @@ export function initial(): Config {
         ...legacy,
         name: "Legacy Intendant",
         username: "",
-        title: "Intendant · Build {{build.status}}",
+        title: standard.title,
         fields: legacy.fields.slice(1),
       },
     ],
@@ -334,6 +346,26 @@ export function render(t: Template, v: Vars, test = false) {
     image: link(t.image) ? { url: link(t.image) } : undefined,
     thumbnail: link(t.thumbnail) ? { url: link(t.thumbnail) } : undefined,
   };
+  // A webhook may have a different application owner than the emoji.
+  // Use the actual Discord image for the status in the standard heading.
+  const token = v["build.status_emoji"];
+  const emoji = discordEmoji.exec(token);
+  if (emoji && title.includes(token)) {
+    const icon =
+      "https://cdn.discordapp.com/emojis/" +
+      emoji[3] +
+      ".webp?size=64" +
+      (emoji[1] ? "&animated=true" : "");
+    const heading = title.replace(token, "").trim();
+    if (!embed.author && heading) {
+      embed.author = { name: heading, icon_url: icon, url: embed.url };
+      embed.title = undefined;
+      embed.url = undefined;
+    } else if (!embed.thumbnail) {
+      embed.thumbnail = { url: icon };
+      embed.title = heading || undefined;
+    }
+  }
   const content = (
     (test ? "**Test only · No deployment was performed.**\n" : "") +
     sub(t.content)
