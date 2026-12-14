@@ -1,5 +1,9 @@
 # itschase-apps
 
+![Platform: Cloudflare Workers](https://img.shields.io/badge/Platform-Cloudflare%20Workers-6D4292?style=for-the-badge&labelColor=24283B&logo=cloudflare&logoColor=white)
+[![Docs: BlockTok schema 3](https://img.shields.io/badge/Docs-BlockTok%20schema%203-49566D?style=for-the-badge&labelColor=24283B)](#blocktok-schema-3)
+[![Reporting: Per-build opt-in](https://img.shields.io/badge/Reporting-Per--build%20opt--in-176B70?style=for-the-badge&labelColor=24283B)](#per-build-diagnostics-and-update-policy)
+
 Shared services for itschase apps. The first service receives opt-in BlockTok diagnostic reports at `POST /api/blocktok/v1/reports` and lists them in the private `/blocktok/inbox/`.
 
 Reports contain software versions and ordered tuples of relative time in milliseconds, event scope, event code, and a local operation number or zero. Schema 2 also records recognized technical evidence such as playback and window classes, renderer state, detector decisions, and foreground transitions. UI class and selector details must follow a bounded runtime symbol format. All other details must match the fixed vocabulary. The server rejects free text and unknown fields. Reports expire after seven days. Stable update metadata and downloads stay on GitHub.
