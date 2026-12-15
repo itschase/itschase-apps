@@ -1,10 +1,12 @@
 export const REPO_STATS = [
   ["stars", "Stars"], ["forks", "Forks"], ["language", "Language"],
   ["issuesAndPulls", "Open issues & PRs"], ["license", "License"],
-  ["defaultBranch", "Default branch"], ["lastPush", "Last push"]
+  ["defaultBranch", "Default branch"], ["lastPush", "Last push"],
+  ["totalCommits", "Total commits"], ["commits30Days", "Commits in last 30 days"]
 ] as const;
 
 export type RepoStat = typeof REPO_STATS[number][0];
+export const COMMIT_COUNT_STATS = ["totalCommits", "commits30Days"] as const;
 export interface RepositoryProps {
   repository: string;
   title: string;

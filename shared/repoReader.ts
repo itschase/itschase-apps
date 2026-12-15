@@ -1,14 +1,34 @@
-import { normalizeRepository, type RepositoryProps, type RepositorySnapshot, type RepoStat, type FeaturedRelease } from "./featuredRepos";
+import { COMMIT_COUNT_STATS, normalizeRepository, type RepositoryProps, type RepositorySnapshot, type RepoStat, type FeaturedRelease } from "./featuredRepos";
 
 const FRESH = 10 * 60_000;
 const RETRY_DELAY = 2 * 60_000;
 const CAP = 96;
 const MAX_PENDING = 6;
+const THIRTY_DAYS = 30 * 86_400_000;
 
 type Meta = { stats: Partial<Record<RepoStat, number | string>> };
 type Commit = { sha: string; message: string; date?: string };
-type Value = Meta | Commit[] | FeaturedRelease | null;
+type Value = Meta | Commit[] | FeaturedRelease | number | null;
 const NO_RELEASE: FeaturedRelease = {state:"none"};
+
+// A single item per page makes the last page number the exact count.
+function countFromFirstPage(raw: unknown, link: string | null): number | null {
+  if (!Array.isArray(raw) || raw.length > 1) return null;
+  if (!link?.trim()) return raw.length;
+  if (!raw.length) return null;
+  const links = Array.from(link.matchAll(/<([^>]+)>\s*;\s*rel="([^"]+)"/g));
+  const last = links.find(([, , rel]) => rel === "last");
+  if (!last) return null; // GitHub may omit last when it cannot calculate a total.
+  try {
+    const url = new URL(last[1]);
+    if (url.origin !== "https://api.github.com" || !url.pathname.endsWith("/commits") || url.searchParams.get("per_page") !== "1") return null;
+    const page = url.searchParams.get("page");
+    const count = Number(page);
+    return page && /^[1-9]\d*$/.test(page) && Number.isSafeInteger(count) ? count : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Uses only public, unauthenticated GitHub data. Never uses the admin or diagnostics credential. */
 export function createPublicRepoReader(request: typeof fetch = fetch, now = () => Date.now()) {
@@ -29,12 +49,15 @@ export function createPublicRepoReader(request: typeof fetch = fetch, now = () =
     pending.set(key, job);
     return job;
   }
-  async function json(url: URL, release = false): Promise<unknown> {
-    const r = await request(url.toString(), {
+  function github(url: URL) {
+    return request(url.toString(), {
       redirect: "error",
       headers: { Accept: "application/vnd.github+json", "User-Agent": "itschase-apps-featured-repos" },
       signal: AbortSignal.timeout(4500)
     });
+  }
+  async function json(url: URL, release = false): Promise<unknown> {
+    const r = await github(url);
     if (release && r.status === 404) return NO_RELEASE;
     return r.ok ? await r.json() : null;
   }
@@ -58,6 +81,33 @@ export function createPublicRepoReader(request: typeof fetch = fetch, now = () =
       return { stats };
     }) as Meta | null;
     if (!meta) return null;
+    const stats: RepositorySnapshot["stats"] = Object.fromEntries(props.stats.filter(key => meta.stats[key] !== undefined).map(key => [key, meta.stats[key]]));
+    const branch = meta.stats.defaultBranch;
+    const counts = typeof branch !== "string" ? [] : COMMIT_COUNT_STATS.filter(key => props.stats.includes(key));
+    const countJobs = Promise.all(counts.map(async key => {
+      const value = await load("count:"+key+":"+name+":"+branch, async () => {
+        const url = new URL("https://api.github.com/repos/" + name + "/commits");
+        url.searchParams.set("sha", branch as string);
+        url.searchParams.set("per_page", "1");
+        if (key === "commits30Days") {
+          const end = now();
+          url.searchParams.set("since", new Date(end - THIRTY_DAYS).toISOString());
+          url.searchParams.set("until", new Date(end).toISOString());
+        }
+        const r = await github(url);
+        if (!r.ok) {
+          if (r.status === 409) {
+            const error = await r.json().catch(() => null) as { message?: unknown } | null;
+            if (error?.message === "Git Repository is empty.") return 0;
+          } else {
+            await r.body?.cancel();
+          }
+          return null;
+        }
+        return countFromFirstPage(await r.json(), r.headers.get("Link"));
+      });
+      if (typeof value === "number") stats[key] = value;
+    }));
     let commits: Commit[] | null = null;
     if (props.commitLimit > 0) {
       const branch = meta.stats.defaultBranch;
@@ -95,9 +145,10 @@ export function createPublicRepoReader(request: typeof fetch = fetch, now = () =
         ? { state: "available", tag:value.tag, ...(value.title ? {title:value.title} : {}), ...(props.showReleaseDate && value.publishedAt ? {publishedAt:value.publishedAt} : {}), ...(props.showReleaseAssets && value.assets !== undefined ? {assets:value.assets} : {}) }
         : value ?? {state:"unavailable"};
     }
+    await countJobs;
     return {
       ...(release ? {release} : {}),
-      stats: Object.fromEntries(props.stats.filter(key => meta.stats[key] !== undefined).map(key => [key, meta.stats[key]])),
+      stats,
       commits: commits?.map(({sha,message,date})=>({sha,...(props.showCommitMessages && message ? {message} : {}),...(date ? {date} : {})})) ?? null
     };
   };

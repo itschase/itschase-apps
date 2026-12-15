@@ -179,6 +179,7 @@ export function BlockInspector({
                 <Switch id={"blk-repo-"+key} checked={p.stats.includes(key)}
                   onCheckedChange={on=>updateProps({stats:on ? [...p.stats,key] : p.stats.filter(k=>k!==key)})} />
               </div>)}
+              <p className="text-xs text-muted-foreground">Commit counts use the default branch. The 30-day count uses a rolling window.</p>
             </fieldset>
             <div className="space-y-2">
               <Label htmlFor="blk-repo-commits">Recent commits on the default branch</Label>
