@@ -13,7 +13,9 @@ In Admin → Pages, select the homepage. Open **Pages and outline** if the sideb
 | Image | Upload or reuse private media, URL, alt text, caption, aspect, fit, crop focus, display size and shape |
 | Button / Link | Label, destination, style and whether to open an external link in a new tab |
 
-Drag the grip to reorder blocks. Drop above or below a block to reorder, or into an **Add inside** area to move into that section, card or column. Use Move block up/down for sibling ordering without a pointer. Reducing desktop columns moves contents into the last remaining column rather than deleting them.
+Drag the grip to reveal **Place here** slots for reordering within the current container. To change containers, use the labeled **Move inside** or **Move into column** target. The page has a separate **Move to end of page** target. These targets are separate from the **Add inside** buttons.
+
+Click the grip or use **Move block…** in the inspector to choose a destination without dragging. Set the placement to the beginning or end. For blocks in different columns of the same grid, choose **Swap with** to exchange two blocks in one step while preserving their contents and neighboring positions. Use Move block up/down for sibling ordering. Reducing desktop columns moves contents into the last remaining column rather than deleting them.
 
 ## Review privately
 

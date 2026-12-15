@@ -47,15 +47,19 @@ import { createApplicationsSection, createFeaturedRepositoriesSection } from "@s
 import { api, ApiError } from "@/lib/api";
 import {
   canInsertBlockAt,
+  canReorderBlockTo,
   duplicateBlock,
   findBlock,
   flattenOutline,
   hasApplicationsSection,
   hasSectionPreset,
   insertBlockAt,
+  listMoveDestinations,
   moveBlock,
   removeBlock,
   reorderBlockTo,
+  siblingColumnBlocks,
+  swapColumnBlocks,
   updateBlock
 } from "@/lib/blockTree";
 import { cn } from "@/lib/utils";
@@ -181,6 +185,10 @@ export function BlockEditorWorkspace({
   const [selectedBlockId, setSelectedBlockId] = React.useState<string | null>(null);
   const [editingTextId, setEditingTextId] = React.useState<string | null>(null);
   const [dragSourceId, setDragSourceId] = React.useState<string | null>(null);
+  const [hoveredSlot, setHoveredSlot] = React.useState<string | null>(null);
+  const [moveTarget, setMoveTarget] = React.useState<{ id: string; destination?: string; placement: "start" | "end"; swap?: string } | null>(null);
+  const moveTrigger = React.useRef<HTMLElement | null>(null);
+  const endDrag = () => { setDragSourceId(null); setHoveredSlot(null); };
 
   const [viewport, setViewport] = React.useState<"desktop" | "mobile">("desktop");
   const [previewMode, setPreviewMode] = React.useState(false);
@@ -255,6 +263,7 @@ export function BlockEditorWorkspace({
     setDraft((prev) => {
       if (!prev) return prev;
       const next = updater(prev);
+      if (next === prev) return prev;
       setUndoStack((stack) => [...stack.slice(-39), structuredClone(prev)]);
       setRedoStack([]);
       setDirty(true);
@@ -520,6 +529,71 @@ export function BlockEditorWorkspace({
     setSelectedBlockId(blk.id);
   };
 
+  const moveBlockInDraft = (id: string, reorder: (blocks: PageBlock[]) => PageBlock[]) => {
+    applyDraftChange(prev => {
+      const blocks = reorder(prev.blocks);
+      return blocks === prev.blocks ? prev : { ...prev, blocks };
+    });
+    setSelectedBlockId(id);
+  };
+
+  const openMove = (id: string, trigger: HTMLElement) => {
+    moveTrigger.current = trigger;
+    setSelectedBlockId(id);
+    setMoveTarget({ id, placement: "end" });
+  };
+
+  const dropSlot = (key: string | null, index: number, label: string, explicit = false) => {
+    const mode = explicit ? "explicit" : "siblings";
+    const allowed = !!(draft && dragSourceId && canReorderBlockTo(draft.blocks, dragSourceId, key, index, mode));
+    const slot = JSON.stringify([key, index === Infinity ? "end" : index]);
+    const active = allowed && hoveredSlot === slot;
+    return (
+      <div
+        aria-hidden="true"
+        data-drop-slot={slot}
+        data-drop-allowed={allowed}
+        className={cn(
+          "rounded-md",
+          dragSourceId && (explicit ? "my-2" : "mb-1"),
+          dragSourceId && (explicit ? "min-h-12" : "min-h-7"),
+          allowed && "flex items-center justify-center border border-dashed border-muted-foreground/60 px-2 py-1.5 text-center text-xs font-medium text-muted-foreground",
+          active && "border-foreground bg-accent text-foreground ring-1 ring-foreground",
+          dragSourceId && !allowed && explicit && "flex items-center justify-center border border-dashed border-border px-2 text-center text-xs text-muted-foreground"
+        )}
+        onDragOver={event => {
+          if (!dragSourceId) return;
+          event.stopPropagation();
+          event.dataTransfer.dropEffect = allowed ? "move" : "none";
+          if (!allowed) return;
+          event.preventDefault();
+          setHoveredSlot(slot);
+        }}
+        onDragLeave={event => {
+          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          setHoveredSlot(previous => previous === slot ? null : previous);
+        }}
+        onDrop={event => {
+          if (!dragSourceId) return;
+          event.stopPropagation();
+          event.preventDefault();
+          if (allowed) moveBlockInDraft(dragSourceId, blocks => reorderBlockTo(blocks, dragSourceId, key, index, mode));
+          endDrag();
+        }}
+      >
+        {allowed ? label : dragSourceId && explicit ? "Unavailable for this block" : null}
+      </div>
+    );
+  };
+
+  const moveDestinations = draft && moveTarget ? listMoveDestinations(draft.blocks, moveTarget.id) : [];
+  const swapOptions = draft && moveTarget ? siblingColumnBlocks(draft.blocks, moveTarget.id) : [];
+  const chosenDestination = moveDestinations.find(({ key }) => (key ?? "") === moveTarget?.destination);
+  const moveIndex = moveTarget?.placement === "start" ? 0 : chosenDestination?.blocks.length ?? 0;
+  const moveReady = !!(draft && moveTarget && (moveTarget.swap
+    ? swapOptions.some(({ block }) => block.id === moveTarget.swap)
+    : chosenDestination && canReorderBlockTo(draft.blocks, moveTarget.id, chosenDestination.key, moveIndex)));
+
   const selectedBlock = React.useMemo(
     () => (draft && selectedBlockId ? findBlock(draft.blocks, selectedBlockId) : null),
     [draft, selectedBlockId]
@@ -701,6 +775,11 @@ export function BlockEditorWorkspace({
         <TabsTrigger value="page">Page & History</TabsTrigger>
       </TabsList>
       <TabsContent value="block" className="flex-1 overflow-y-auto pr-1">
+        {selectedBlock && (
+          <Button type="button" size="sm" variant="outline" className="my-3" onClick={event => openMove(selectedBlock.id, event.currentTarget)}>
+            Move block…
+          </Button>
+        )}
         <BlockInspector
           block={selectedBlock}
           onChange={(updater) => {
@@ -1124,143 +1203,121 @@ export function BlockEditorWorkspace({
                         }));
                       },
                       renderDropZone: (parentId, colIdx) => {
-                        const targetKey =
-                          colIdx !== undefined ? `${parentId}:col:${colIdx}` : parentId;
+                        const targetKey = colIdx !== undefined ? parentId + ":col:" + colIdx : parentId;
+                        const name = parentId ? findBlock(draft.blocks, parentId) : null;
+                        const label = colIdx !== undefined ? "Move into column " + (colIdx + 1)
+                          : "Move inside " + ((name?.props as { label?: string } | undefined)?.label || name?.type || "container");
                         return (
-                          <div
-                            className={cn("mt-2 flex flex-wrap justify-center gap-2 rounded px-1", dragSourceId && "border border-dashed border-neutral-500")}
-                            onDragOver={(e) => {
-                              if (dragSourceId) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "move"; }
-                            }}
-                            onDrop={(e) => {
-                              if (!dragSourceId) return;
-                              e.preventDefault();
-                              e.stopPropagation();
-                              applyDraftChange((prev) => ({
-                                ...prev,
-                                blocks: reorderBlockTo(prev.blocks, dragSourceId, targetKey, Number.POSITIVE_INFINITY)
-                              }));
-                              setDragSourceId(null);
-                            }}>
-                            {dragSourceId && <span className="self-center text-xs text-muted-foreground">Drop inside</span>}
-                            <InsertBlockButton
-                              compact
-                              label="Add inside"
-                              onInsert={(type) => insertBlock(type, targetKey)}
-                            />
+                          <div>
+                            {dropSlot(targetKey, Infinity, label, true)}
+                            <div className="mt-2 flex justify-center">
+                              <InsertBlockButton compact label="Add inside" onInsert={type => insertBlock(type, targetKey)} />
+                            </div>
                           </div>
                         );
                       },
                       wrapBlock: (block, rendered, index, parentKey) => {
                         const isSelected = selectedBlockId === block.id;
                         return (
-                          <div
-                            onDragOver={(e) => {
-                              if (dragSourceId) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "move"; }
-                            }}
-                            onDrop={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              if (!dragSourceId || dragSourceId === block.id) return;
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              const target = index + (e.clientY > rect.top + rect.height / 2 ? 1 : 0);
-                              applyDraftChange((prev) => ({
-                                ...prev,
-                                blocks: reorderBlockTo(prev.blocks, dragSourceId, parentKey, target)
-                              }));
-                              setDragSourceId(null);
-                            }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedBlockId(block.id);
-                            }}
-                            className={cn(
-                              "group relative rounded-md transition-colors",
-                            block.type === "card" && "h-full",
-                              isSelected
-                                ? "ring-1 ring-neutral-400"
-                                : "hover:ring-1 hover:ring-neutral-700"
-                            )}
-                          >
-                            {/* Floating Block Action Bar */}
+                          <div>
+                            {dropSlot(parentKey, index, "Place here")}
                             <div
+                              data-editor-block={block.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedBlockId(block.id);
+                              }}
                               className={cn(
-                                "absolute -top-3.5 right-2 z-10 flex items-center gap-0.5 rounded border border-border bg-card px-1 py-0.5 shadow-lg transition-opacity",
-                                isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+                                "group/block relative rounded-md transition-colors",
+                                isSelected
+                                  ? "ring-1 ring-neutral-400"
+                                  : "hover:ring-1 hover:ring-neutral-700"
                               )}
                             >
-                              <span
-                                title="Drag to reorder. Use Move up or Move down with a keyboard."
-                                draggable
-                                onDragStart={(e) => {
-                                  e.stopPropagation();
-                                  e.dataTransfer.setData("text/plain", block.id);
-                                  e.dataTransfer.effectAllowed = "move";
-                                  setDragSourceId(block.id);
-                                }}
-                                onDragEnd={() => setDragSourceId(null)}
-                                className="cursor-grab px-1 text-muted-foreground hover:text-foreground"
+                              {/* In-flow controls do not overlap the drop slots. */}
+                              <div
+                                className={cn(
+                                  "relative z-10 ml-auto flex w-fit max-w-full flex-wrap items-center gap-0.5 rounded-md border border-border bg-card px-1 py-0.5",
+                                  isSelected ? "opacity-100" : "opacity-0 group-hover/block:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100"
+                                )}
                               >
-                                <GripVertical className="h-3 w-3" />
-                              </span>
-                              <button
-                                type="button"
-                                aria-label="Move block up"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  applyDraftChange((prev) => ({
-                                    ...prev,
-                                    blocks: moveBlock(prev.blocks, block.id, "up")
-                                  }));
-                                }}
-                                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
-                              >
-                                <ArrowUp className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                aria-label="Move block down"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  applyDraftChange((prev) => ({
-                                    ...prev,
-                                    blocks: moveBlock(prev.blocks, block.id, "down")
-                                  }));
-                                }}
-                                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
-                              >
-                                <ArrowDown className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                aria-label="Duplicate block"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const res = duplicateBlock(draft.blocks, block.id);
-                                  applyDraftChange((prev) => ({ ...prev, blocks: res.blocks }));
-                                  if (res.newId) setSelectedBlockId(res.newId);
-                                }}
-                                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
-                              >
-                                <Copy className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                aria-label="Remove block"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  applyDraftChange((prev) => ({
-                                    ...prev,
-                                    blocks: removeBlock(prev.blocks, block.id)
-                                  }));
-                                  if (selectedBlockId === block.id) setSelectedBlockId(null);
-                                }}
-                                className="rounded p-1 text-muted-foreground hover:bg-red-950 hover:text-red-300 cursor-pointer"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
+                                <button
+                                  type="button"
+                                  data-move-handle={block.id}
+                                  aria-label="Move block"
+                                  title="Drag to reorder, or click to move or swap"
+                                  draggable
+                                  onClick={event => { event.stopPropagation(); openMove(block.id, event.currentTarget); }}
+                                  onDragStart={event => {
+                                    event.stopPropagation();
+                                    event.dataTransfer.setData("text/plain", block.id);
+                                    event.dataTransfer.effectAllowed = "move";
+                                    setDragSourceId(block.id);
+                                  }}
+                                  onDragEnd={endDrag}
+                                  className="cursor-grab rounded px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                                >
+                                  <GripVertical className="size-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Move block up"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    applyDraftChange((prev) => ({
+                                      ...prev,
+                                      blocks: moveBlock(prev.blocks, block.id, "up")
+                                    }));
+                                  }}
+                                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                                >
+                                  <ArrowUp className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Move block down"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    applyDraftChange((prev) => ({
+                                      ...prev,
+                                      blocks: moveBlock(prev.blocks, block.id, "down")
+                                    }));
+                                  }}
+                                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                                >
+                                  <ArrowDown className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Duplicate block"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const res = duplicateBlock(draft.blocks, block.id);
+                                    applyDraftChange((prev) => ({ ...prev, blocks: res.blocks }));
+                                    if (res.newId) setSelectedBlockId(res.newId);
+                                  }}
+                                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                                >
+                                  <Copy className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Remove block"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    applyDraftChange((prev) => ({
+                                      ...prev,
+                                      blocks: removeBlock(prev.blocks, block.id)
+                                    }));
+                                    if (selectedBlockId === block.id) setSelectedBlockId(null);
+                                  }}
+                                  className="rounded p-1 text-muted-foreground hover:bg-red-950 hover:text-red-300 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                              {rendered}
                             </div>
-                            {rendered}
                           </div>
                         );
                       }
@@ -1269,11 +1326,11 @@ export function BlockEditorWorkspace({
                 )}
 
                 {draft.blocks.length > 0 && (
-                  <div className="mt-8 flex justify-center">
-                    <InsertBlockButton
-                      label="Add block"
-                      onInsert={(type) => insertBlock(type, null)}
-                    />
+                  <div className="mt-4">
+                    {dropSlot(null, Infinity, "Move to end of page", true)}
+                    <div className="flex justify-center">
+                      <InsertBlockButton label="Add block" onInsert={type => insertBlock(type, null)} />
+                    </div>
                   </div>
                 )}
               </div>
@@ -1306,6 +1363,72 @@ export function BlockEditorWorkspace({
           <div className="flex-1 overflow-y-auto">{rightPanelContent}</div>
         </SheetContent>
       </Sheet>
+
+      <Dialog open={!!moveTarget} onOpenChange={open => { if (!open) setMoveTarget(null); }}>
+        <DialogContent onCloseAutoFocus={event => {
+          const original = moveTrigger.current;
+          const replacement = original?.dataset.moveHandle
+            ? Array.from(document.querySelectorAll<HTMLButtonElement>("[data-move-handle]"))
+                .find(button => button.dataset.moveHandle === original.dataset.moveHandle)
+            : null;
+          const focus = original?.isConnected ? original : replacement;
+          if (focus) { event.preventDefault(); focus.focus(); }
+          moveTrigger.current = null;
+        }}>
+          <DialogHeader>
+            <DialogTitle>Move block</DialogTitle>
+            <DialogDescription>Choose a container and placement. To exchange two blocks in the same grid, choose a swap instead.</DialogDescription>
+          </DialogHeader>
+          {moveTarget && (
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <Label htmlFor="move-destination">Destination</Label>
+                <select id="move-destination" className="w-full rounded-md border border-input bg-background p-2 text-sm"
+                  value={moveTarget.swap ? "swap:" + moveTarget.swap : moveTarget.destination === undefined ? "choose" : "move:" + moveTarget.destination}
+                  onChange={event => {
+                    const value = event.target.value;
+                    setMoveTarget({ ...moveTarget, destination: value.startsWith("move:") ? value.slice(5) : undefined,
+                      swap: value.startsWith("swap:") ? value.slice(5) : undefined });
+                  }}>
+                  <option value="choose">Choose a destination</option>
+                  <optgroup label="Move into">
+                    {moveDestinations.map(({ key, label }) => <option key={key ?? ""} value={"move:" + (key ?? "")}>{label}</option>)}
+                  </optgroup>
+                  {swapOptions.length > 0 && <optgroup label="Swap with">
+                    {swapOptions.map(({ block, column, index }) =>
+                      <option key={block.id} value={"swap:" + block.id}>
+                        Column {column + 1}, item {index + 1}: {flattenOutline([block])[0].label}
+                      </option>)}
+                  </optgroup>}
+                </select>
+              </div>
+              {!moveTarget.swap && chosenDestination && (
+                <div className="space-y-1">
+                  <Label htmlFor="move-placement">Placement</Label>
+                  <select id="move-placement" className="w-full rounded-md border border-input bg-background p-2 text-sm"
+                    value={moveTarget.placement}
+                    onChange={event => setMoveTarget({ ...moveTarget, placement: event.target.value === "start" ? "start" : "end" })}>
+                    <option value="start">At the beginning</option>
+                    <option value="end">At the end</option>
+                  </select>
+                </div>
+              )}
+              {chosenDestination && !moveReady && <p className="text-xs text-muted-foreground">This block is already in that position. Choose another placement.</p>}
+              {!moveDestinations.length && !swapOptions.length && <p className="text-xs text-muted-foreground">No other valid destinations on this page.</p>}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setMoveTarget(null)}>Cancel</Button>
+            <Button disabled={!moveReady} onClick={() => {
+              if (!moveTarget || !moveReady) return;
+              const { id, swap } = moveTarget;
+              if (swap) moveBlockInDraft(id, blocks => swapColumnBlocks(blocks, id, swap));
+              else if (chosenDestination) moveBlockInDraft(id, blocks => reorderBlockTo(blocks, id, chosenDestination.key, moveIndex));
+              setMoveTarget(null);
+            }}>{moveTarget?.swap ? "Swap blocks" : "Move block"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Create Page Dialog */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
