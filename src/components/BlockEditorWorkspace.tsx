@@ -8,6 +8,7 @@ import {
   ArrowUp,
   Columns2,
   LayoutGrid,
+  GitBranch,
   Copy,
   Eye,
   FilePlus2,
@@ -42,7 +43,7 @@ import {
   type PageDocument,
   type PageRevision
 } from "@shared/cmsTypes";
-import { createApplicationsSection } from "@shared/pagePresets";
+import { createApplicationsSection, createFeaturedRepositoriesSection } from "@shared/pagePresets";
 import { api, ApiError } from "@/lib/api";
 import {
   canInsertBlockAt,
@@ -50,6 +51,7 @@ import {
   findBlock,
   flattenOutline,
   hasApplicationsSection,
+  hasSectionPreset,
   insertBlockAt,
   moveBlock,
   removeBlock,
@@ -78,6 +80,7 @@ import { toast } from "sonner";
 const BLOCK_CATALOG: Array<{ type: BlockType; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { type: "section", label: "Section", icon: Layers },
   { type: "card", label: "Card", icon: LayoutGrid },
+  { type: "repository", label: "GitHub repository", icon: GitBranch },
   { type: "heading", label: "Heading", icon: Heading },
   { type: "richtext", label: "Rich text", icon: Type },
   { type: "image", label: "Image", icon: ImageIcon },
@@ -615,6 +618,20 @@ export function BlockEditorWorkspace({
             }}>
               <LayoutGrid className="h-3.5 w-3.5" /> Add Applications section
             </Button>
+        )}
+        {activePage?.isHome && draft && !hasSectionPreset(draft.blocks, "featured-repositories") && (
+          <Button type="button" size="sm" variant="outline" className="mt-2 w-full justify-start" onClick={() => {
+            const section = createFeaturedRepositoriesSection();
+            if (!canInsertBlockAt(draft.blocks, section, null)) {
+              toast.error("The homepage has no room for another section.");
+              return;
+            }
+            applyDraftChange((prev) => ({ ...prev, blocks: [...prev.blocks, section] }));
+            setSelectedBlockId(section.id);
+            toast.success("Featured Repositories appended. Choose what to show on each card.");
+          }}>
+            <GitBranch className="h-3.5 w-3.5" /> Add Featured Repositories
+          </Button>
         )}
         {outlineItems.length === 0 ? (
           <p className="mt-3 text-xs text-muted-foreground">No blocks on this page.</p>

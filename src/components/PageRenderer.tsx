@@ -18,6 +18,7 @@ import {
   type WidthToken
 } from "@shared/cmsTypes";
 import { cn } from "@/lib/utils";
+import { normalizeRepository, REPO_STATS, type RepositoryProps, type RepositorySnapshot } from "@shared/featuredRepos";
 
 const PADDING_Y: Record<SpacingToken, string> = {
   none: "py-0",
@@ -223,6 +224,65 @@ function ImageBlockView({ props, isPublic, align }: { props: ImageProps; isPubli
   );
 }
 
+function RepositoryView({ id, props: p, slug, isPublic, editing }: {
+  id: string; props: RepositoryProps; slug?: string; isPublic: boolean; editing: boolean;
+}) {
+  const name = normalizeRepository(p.repository);
+  const href = name ? "https://github.com/" + name : "";
+  const preview = new URLSearchParams({repository:name, stats:p.stats.join(","), commits:String(p.commitLimit), messages:p.showCommitMessages?"1":"0"});
+  const endpoint = editing || !name || (!p.stats.length && p.commitLimit === 0)
+    ? "" : isPublic
+      ? slug ? "/api/public/featured-repository?" + new URLSearchParams({slug,block:id}) : ""
+      : "/api/admin/featured-repository?" + preview;
+  const [result, setResult] = React.useState<{url:string; data:RepositorySnapshot|null}|null>(null);
+  React.useEffect(() => {
+    if (!endpoint) return;
+    const abort = new AbortController();
+    fetch(endpoint,{signal:abort.signal,credentials:isPublic?"omit":"same-origin"})
+      .then(async (r) => r.ok ? (await r.json() as {snapshot:RepositorySnapshot|null}).snapshot : null)
+      .then(data=>{ if(!abort.signal.aborted)setResult({url:endpoint,data}); })
+      .catch(()=>{ if(!abort.signal.aborted)setResult({url:endpoint,data:null}); });
+    return () => abort.abort();
+  }, [endpoint,isPublic]);
+  const data = endpoint && result?.url === endpoint ? result.data : null;
+  if (!name && !editing && !p.title) return null;
+  return (
+    <article className="min-w-0 space-y-3 break-words">
+      {name && <p className="text-xs text-muted-foreground">{name}</p>}
+      <h3 className="text-lg font-semibold text-foreground">{p.title || name.split("/")[1] || "Select a GitHub repository"}</h3>
+      {p.body && <RichTextBody text={p.body} />}
+      {data && <dl className="flex flex-wrap gap-2">
+        {REPO_STATS.filter(([key]) => p.stats.includes(key) && data.stats[key] !== undefined).map(([key,label]) => {
+          const v = data.stats[key]!;
+          const value = key === "lastPush" && typeof v === "string" && Number.isFinite(Date.parse(v)) ? v.slice(0,10) : v;
+          return <div key={key} className="flex flex-wrap gap-x-1 rounded-md border border-border px-2 py-1 text-xs"><dt className="text-muted-foreground">{label}</dt><dd>{value}</dd></div>;
+        })}
+      </dl>}
+      {p.commitLimit > 0 && Boolean(data?.commits?.length) && (
+        <div className="space-y-2 border-t border-border pt-3">
+          <p className="text-xs font-medium text-muted-foreground">Recent commits</p>
+          <ul className="space-y-2">
+            {data?.commits?.map(c => <li key={c.sha} className="text-xs">
+              <a className="inline-flex items-baseline gap-2 rounded underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring" href={href+"/commit/"+c.sha}>
+                <code className="shrink-0 text-muted-foreground">{c.sha.slice(0,7)}</code>
+                <span>{c.message || "View commit"}</span>
+              </a>
+              {c.date && <time className="ml-2 whitespace-nowrap text-muted-foreground" dateTime={c.date}>{c.date.slice(0,10)}</time>}
+            </li>)}
+          </ul>
+        </div>
+      )}
+      {endpoint && result?.url === endpoint && (!data || (p.commitLimit > 0 && data.commits === null)) && (
+        <p className="text-xs text-muted-foreground">Some GitHub details are temporarily unavailable.</p>
+      )}
+      {editing && name && <p className="text-xs text-muted-foreground">Open Preview to load the selected GitHub details.</p>}
+      {href && p.linkLabel && (editing
+        ? <span className="text-sm font-medium">{p.linkLabel}</span>
+        : <a href={href} className="inline-flex rounded-md border border-border px-3 py-2 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">{p.linkLabel}</a>)}
+    </article>
+  );
+}
+
 export interface EditorBlockContext {
   selectedId: string | null;
   editingTextId: string | null;
@@ -239,18 +299,21 @@ export function PageRenderer({
   blocks,
   isPublic = true,
   viewport = "desktop",
+  pageSlug,
   onNavigate,
   editor
 }: {
   blocks: PageBlock[];
   isPublic?: boolean;
   viewport?: "desktop" | "mobile";
+  pageSlug?: string;
   onNavigate?: (href: string) => void;
   editor?: EditorBlockContext;
 }) {
   const renderBlockList = (list: PageBlock[], parentId: string | null): React.ReactNode => {
     return list.map((block, index) => {
       const s = block.style;
+      if (isPublic && block.type === "repository" && !normalizeRepository((block.props as RepositoryProps).repository) && !(block.props as RepositoryProps).title) return null;
       const isHiddenOnMobile = Boolean(s.hideOnMobile);
       const isHiddenOnDesktop = Boolean(s.hideOnDesktop);
       const visibilityClass = editor
@@ -310,6 +373,9 @@ export function PageRenderer({
           );
           break;
         }
+        case "repository":
+          inner = <RepositoryView id={block.id} props={block.props as RepositoryProps} slug={pageSlug} isPublic={isPublic} editing={Boolean(editor)} />;
+          break;
         case "heading": {
           const p = block.props as HeadingProps;
           const Tag = p.level === 1 ? "h1" : p.level === 3 ? "h3" : "h2";

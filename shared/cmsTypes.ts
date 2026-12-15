@@ -1,6 +1,9 @@
+import { DEFAULT_REPOSITORY_PROPS, sanitizeRepositoryProps, type RepositoryProps } from "./featuredRepos";
+
 export type BlockType =
   | "section"
   | "card"
+  | "repository"
   | "heading"
   | "richtext"
   | "image"
@@ -73,7 +76,7 @@ export interface SpacerProps {
 
 export interface SectionProps {
   label?: string;
-  preset?: "applications";
+  preset?: "applications" | "featured-repositories";
 }
 
 export interface CardProps {
@@ -89,6 +92,7 @@ export interface PageBlock {
   props:
     | SectionProps
     | CardProps
+    | RepositoryProps
     | HeadingProps
     | RichTextProps
     | ImageProps
@@ -196,6 +200,8 @@ export function createBlock(type: BlockType, id?: string): PageBlock {
         props: { label: "Card", accent: "neutral", radius: "medium" },
         children: []
       };
+    case "repository":
+      return { id: blockId, type, style: { ...DEFAULT_BLOCK_STYLE, width: "full", paddingY: "md", paddingX: "md", background: "surface" }, props: structuredClone(DEFAULT_REPOSITORY_PROPS) };
     case "heading":
       return {
         id: blockId,
@@ -311,6 +317,7 @@ const VALID_BG = new Set<BackgroundToken>(["transparent", "surface", "elevated",
 const VALID_TYPES = new Set<BlockType>([
   "section",
   "card",
+  "repository",
   "heading",
   "richtext",
   "image",
@@ -359,7 +366,7 @@ export function sanitizeBlocks(raw: unknown, depth = 0): PageBlock[] {
           id,
           type,
           style,
-          props: { label, ...(props.preset === "applications" ? { preset: "applications" as const } : {}) },
+          props: { label, ...(props.preset === "applications" || props.preset === "featured-repositories" ? { preset: props.preset } : {}) },
           children: sanitizeBlocks(candidate.children, depth + 1)
         });
         break;
@@ -371,6 +378,9 @@ export function sanitizeBlocks(raw: unknown, depth = 0): PageBlock[] {
         out.push({ id, type, style, props: { label, accent, radius }, children: sanitizeBlocks(candidate.children, depth + 1) });
         break;
       }
+      case "repository":
+        out.push({ id, type, style, props: sanitizeRepositoryProps(props) });
+        break;
       case "heading": {
         const level = props.level === 1 || props.level === 2 || props.level === 3 ? props.level : 2;
         const text = typeof props.text === "string" ? props.text.slice(0, 300) : "";

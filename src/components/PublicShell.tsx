@@ -123,7 +123,7 @@ export function PublicShell({
           </div>
         ) : page ? (
           <div className="mx-auto max-w-6xl px-6 sm:px-10 py-14">
-            <PageRenderer blocks={page.blocks} isPublic onNavigate={onNavigate} />
+            <PageRenderer blocks={page.blocks} pageSlug={page.slug} isPublic onNavigate={onNavigate} />
           </div>
         ) : null}
       </main>

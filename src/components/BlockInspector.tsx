@@ -17,6 +17,7 @@ import {
   type SpacingToken,
   type WidthToken
 } from "@shared/cmsTypes";
+import { normalizeRepository, REPO_STATS, type RepositoryProps } from "@shared/featuredRepos";
 import { resizeColumns } from "@/lib/blockTree";
 import { api, type MediaAssetMeta } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -148,6 +149,58 @@ export function BlockInspector({
             <p className="text-[11px] text-muted-foreground">Add headings, body copy, images, and links inside the card from the canvas.</p>
           </>
         )}
+
+        {block.type === "repository" && (() => {
+          const p = block.props as RepositoryProps;
+          return <div className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="blk-repo-id">Public GitHub repository</Label>
+              <Input id="blk-repo-id" placeholder="owner/repository or GitHub URL" maxLength={300}
+                value={p.repository} onChange={e => updateProps({repository:e.target.value})}
+                onBlur={e=>{const key=normalizeRepository(e.target.value);if(key && key!==e.target.value)updateProps({repository:key});}} />
+              {p.repository && !normalizeRepository(p.repository) && <p className="text-xs text-red-400">Enter owner/repository or its GitHub URL.</p>}
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="blk-repo-title">Card title (optional)</Label>
+              <Input id="blk-repo-title" maxLength={100} value={p.title} onChange={e=>updateProps({title:e.target.value})} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="blk-repo-body">Description (optional)</Label>
+              <Textarea id="blk-repo-body" rows={3} maxLength={3000} value={p.body} onChange={e=>updateProps({body:e.target.value})} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="blk-repo-link">Link label (blank hides button)</Label>
+              <Input id="blk-repo-link" maxLength={80} value={p.linkLabel} onChange={e=>updateProps({linkLabel:e.target.value})} />
+            </div>
+            <fieldset className="space-y-2">
+              <legend className="mb-1 text-xs font-medium">Show on this card</legend>
+              {REPO_STATS.map(([key, label]) => <div key={key} className="flex items-center justify-between gap-3">
+                <Label htmlFor={"blk-repo-"+key}>{label}</Label>
+                <Switch id={"blk-repo-"+key} checked={p.stats.includes(key)}
+                  onCheckedChange={on=>updateProps({stats:on ? [...p.stats,key] : p.stats.filter(k=>k!==key)})} />
+              </div>)}
+            </fieldset>
+            <div className="space-y-2">
+              <Label htmlFor="blk-repo-commits">Recent commits on the default branch</Label>
+              <Select value={String(p.commitLimit)} onValueChange={n=>updateProps({commitLimit:Number(n)})}>
+                <SelectTrigger id="blk-repo-commits"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">Hide commits</SelectItem>
+                  <SelectItem value="1">Most recent commit</SelectItem>
+                  <SelectItem value="2">2 commits</SelectItem>
+                  <SelectItem value="3">3 commits</SelectItem>
+                  <SelectItem value="4">4 commits</SelectItem>
+                  <SelectItem value="5">5 commits</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {p.commitLimit > 0 && <div className="flex items-center justify-between gap-3">
+              <Label htmlFor="blk-repo-messages">Show commit messages</Label>
+              <Switch id="blk-repo-messages" checked={p.showCommitMessages} onCheckedChange={on=>updateProps({showCommitMessages:on})} />
+            </div>}
+            <p className="text-xs text-muted-foreground">Open Preview to load GitHub data. Private repos aren’t supported.</p>
+          </div>;
+        })()}
 
         {block.type === "heading" && (
           <>

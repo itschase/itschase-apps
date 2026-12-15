@@ -208,6 +208,9 @@ export function flattenOutline(
     } else if (b.type === "button") {
       const t = (b.props as { label: string }).label.trim();
       label = t ? `Button: ${t.slice(0, 24)}` : "Button";
+    } else if (b.type === "repository") {
+      const p = b.props as { title: string; repository: string };
+      label = p.title || p.repository || "GitHub repository";
     } else if (b.type === "section" || b.type === "card") {
       const t = (b.props as { label?: string }).label?.trim();
       label = t ? `${label}: ${t.slice(0, 24)}` : label;
@@ -266,6 +269,10 @@ export function resizeColumns(columns: PageBlock[][], count: ColumnsProps["count
   );
 }
 
+export function hasSectionPreset(blocks: PageBlock[], preset: SectionProps["preset"]): boolean {
+  return flattenOutline(blocks).some(({ block }) => block.type === "section" && (block.props as SectionProps).preset === preset);
+}
+
 export function hasApplicationsSection(blocks: PageBlock[]): boolean {
-  return flattenOutline(blocks).some(({ block }) => block.type === "section" && (block.props as SectionProps).preset === "applications");
+  return hasSectionPreset(blocks, "applications");
 }

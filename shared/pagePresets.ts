@@ -49,3 +49,21 @@ export function createApplicationsSection(): PageBlock {
     ]
   };
 }
+
+/** Empty repo selection is intentional; the owner picks what to feature. */
+export function createFeaturedRepositoriesSection(): PageBlock {
+  const section = createBlock("section");
+  const heading = createBlock("heading");
+  const columns = createBlock("columns");
+  return {
+    ...section,
+    props: { label: "Featured Repositories", preset: "featured-repositories" },
+    style: { ...section.style, background: "transparent", paddingX: "none", width: "full" },
+    children: [
+      { ...heading, props: { text: "Featured Repositories", level: 2, size: "large" } },
+      { ...columns, style: { ...columns.style, width: "full" }, props: {
+        count: 2, gap: "md", mobileCount: 1, columns: [[createBlock("repository")], []]
+      }}
+    ]
+  };
+}

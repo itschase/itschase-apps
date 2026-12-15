@@ -115,7 +115,23 @@ async function sendWebResponse(webResponse: Response, res: ExpressResponse) {
   nodeStream.pipe(res);
 }
 
+import { createPublicRepoReader } from "./server/featuredRepos";
+import { normalizeRepository, sanitizeRepositoryProps } from "./shared/featuredRepos";
+import type { ColumnsProps, PageBlock } from "./shared/cmsTypes";
+
+function publishedRepositories(blocks: PageBlock[], result: PageBlock[] = []): PageBlock[] {
+  for (const b of blocks) {
+    if (result.length >= 12) break;
+    if (b.type === "repository" && sanitizeRepositoryProps(b.props).repository) result.push(b);
+    else if (b.type === "columns") {
+      for (const col of (b.props as ColumnsProps).columns) publishedRepositories(col, result);
+    } else if (b.children) publishedRepositories(b.children, result);
+  }
+  return result;
+}
+
 export function createApp(deps: AppDependencies = {}) {
+  const readRepository = createPublicRepoReader((input, init) => fetch(input, init));
   const store = deps.store ?? cmsStore;
   const auth = deps.auth ?? { createOAuthState, consumeOAuthState, createSession, deleteSession, getSession };
   const bot = deps.bot ?? discordBotService;
@@ -329,6 +345,33 @@ export function createApp(deps: AppDependencies = {}) {
   });
 
   // Public media endpoint: ONLY serves assets referenced by a currently published revision
+  app.get("/api/public/featured-repository", async (req, res) => {
+    try {
+      const { slug, block } = req.query;
+      if (typeof slug !== "string" || slug.length > 80 || typeof block !== "string" || !/^[a-zA-Z0-9_-]{1,36}$/.test(block)) {
+        return res.status(400).json({ error: "invalid_selection" });
+      }
+      const page = await store.getPublicPageBySlug(slug);
+      const match = page && publishedRepositories(page.blocks).find(b => b.id === block);
+      if (!match) return res.status(404).json({ error: "not_featured" });
+      res.json({ snapshot: await readRepository(sanitizeRepositoryProps(match.props)) });
+    } catch {
+      res.status(503).json({ error: "repository_stats_unavailable" });
+    }
+  });
+
+  app.get("/api/admin/featured-repository", async (req, res) => {
+    if (!await requireAdmin(req,res)) return;
+    const p = sanitizeRepositoryProps({
+      repository: normalizeRepository(req.query.repository),
+      stats: typeof req.query.stats === "string" && req.query.stats.length <= 125 ? req.query.stats.split(",") : [],
+      commitLimit: typeof req.query.commits === "string" ? Number(req.query.commits) : 0,
+      showCommitMessages: req.query.messages === "1"
+    });
+    if (!p.repository) return res.status(400).json({error:"invalid_repository"});
+    res.set("Cache-Control", "no-store").json({ snapshot: await readRepository(p) });
+  });
+
   app.get("/api/public/media/:id", async (req, res) => {
     const asset = await store.getMediaAsset(req.params.id, false);
     if (!asset) {
