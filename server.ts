@@ -115,7 +115,7 @@ async function sendWebResponse(webResponse: Response, res: ExpressResponse) {
   nodeStream.pipe(res);
 }
 
-import { createPublicRepoReader } from "./server/featuredRepos";
+import { createPublicRepoReader } from "./shared/repoReader";
 import { normalizeRepository, sanitizeRepositoryProps } from "./shared/featuredRepos";
 import type { ColumnsProps, PageBlock } from "./shared/cmsTypes";
 
@@ -366,7 +366,10 @@ export function createApp(deps: AppDependencies = {}) {
       repository: normalizeRepository(req.query.repository),
       stats: typeof req.query.stats === "string" && req.query.stats.length <= 125 ? req.query.stats.split(",") : [],
       commitLimit: typeof req.query.commits === "string" ? Number(req.query.commits) : 0,
-      showCommitMessages: req.query.messages === "1"
+      showCommitMessages: req.query.messages === "1",
+      showRelease: req.query.release === "1",
+      showReleaseDate: req.query.releaseDate === "1",
+      showReleaseAssets: req.query.releaseAssets === "1"
     });
     if (!p.repository) return res.status(400).json({error:"invalid_repository"});
     res.set("Cache-Control", "no-store").json({ snapshot: await readRepository(p) });

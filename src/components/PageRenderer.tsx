@@ -19,6 +19,7 @@ import {
 } from "@shared/cmsTypes";
 import { cn } from "@/lib/utils";
 import { normalizeRepository, REPO_STATS, type RepositoryProps, type RepositorySnapshot } from "@shared/featuredRepos";
+import { createPublicRepoReader } from "@shared/repoReader";
 
 const PADDING_Y: Record<SpacingToken, string> = {
   none: "py-0",
@@ -224,13 +225,23 @@ function ImageBlockView({ props, isPublic, align }: { props: ImageProps; isPubli
   );
 }
 
+// Browsers use the same public-only field projection if the shared Worker IP
+// cannot fetch GitHub. Never send cookies, credentials, or the homepage URL.
+const readBrowserRepo = createPublicRepoReader((input, init) => fetch(input, {
+  ...init, headers: {Accept:"application/vnd.github+json"},
+  mode: "cors", credentials: "omit", referrerPolicy: "no-referrer"
+}));
+
 function RepositoryView({ id, props: p, slug, isPublic, editing }: {
   id: string; props: RepositoryProps; slug?: string; isPublic: boolean; editing: boolean;
 }) {
   const name = normalizeRepository(p.repository);
   const href = name ? "https://github.com/" + name : "";
-  const preview = new URLSearchParams({repository:name, stats:p.stats.join(","), commits:String(p.commitLimit), messages:p.showCommitMessages?"1":"0"});
-  const endpoint = editing || !name || (!p.stats.length && p.commitLimit === 0)
+  const preview = new URLSearchParams({
+    repository:name, stats:p.stats.join(","), commits:String(p.commitLimit), messages:p.showCommitMessages?"1":"0",
+    release:p.showRelease?"1":"0", releaseDate:p.showReleaseDate?"1":"0", releaseAssets:p.showReleaseAssets?"1":"0"
+  });
+  const endpoint = !name || (!p.stats.length && p.commitLimit === 0 && !p.showRelease)
     ? "" : isPublic
       ? slug ? "/api/public/featured-repository?" + new URLSearchParams({slug,block:id}) : ""
       : "/api/admin/featured-repository?" + preview;
@@ -238,12 +249,27 @@ function RepositoryView({ id, props: p, slug, isPublic, editing }: {
   React.useEffect(() => {
     if (!endpoint) return;
     const abort = new AbortController();
-    fetch(endpoint,{signal:abort.signal,credentials:isPublic?"omit":"same-origin"})
-      .then(async (r) => r.ok ? (await r.json() as {snapshot:RepositorySnapshot|null}).snapshot : null)
-      .then(data=>{ if(!abort.signal.aborted)setResult({url:endpoint,data}); })
-      .catch(()=>{ if(!abort.signal.aborted)setResult({url:endpoint,data:null}); });
-    return () => abort.abort();
-  }, [endpoint,isPublic]);
+    const selected = p;
+    const timer = window.setTimeout(async () => {
+      const r = await fetch(endpoint,{signal:abort.signal,credentials:isPublic?"omit":"same-origin"}).catch(()=>null);
+      if (abort.signal.aborted) return;
+      let data = r?.ok ? (await r.json().catch(()=>null) as {snapshot?:RepositorySnapshot|null} | null)?.snapshot ?? null : null;
+      // Do not use fallback to override a denied/removed published card or a signed-out editor.
+      const canFallback = r?.ok || (r && r.status >= 500);
+      if (canFallback && (!data || (selected.commitLimit > 0 && data.commits === null)
+          || (selected.showRelease && (!data.release || data.release.state === "unavailable")))) {
+        const direct = await readBrowserRepo(selected);
+        if (direct) data = data ? {
+          ...data,
+          commits: data.commits ?? direct.commits,
+          ...(direct.release && (!data.release || data.release.state === "unavailable") ? {release:direct.release} : {})
+        } : direct;
+      }
+      if (!abort.signal.aborted) setResult({url:endpoint,data});
+    }, editing ? 650 : 0);
+    return () => { window.clearTimeout(timer); abort.abort(); };
+    // The endpoint and settings signature include every data selection; title/body changes need no fetch.
+  }, [endpoint, isPublic, editing, String(preview)]);
   const data = endpoint && result?.url === endpoint ? result.data : null;
   if (!name && !editing && !p.title) return null;
   return (
@@ -272,10 +298,27 @@ function RepositoryView({ id, props: p, slug, isPublic, editing }: {
           </ul>
         </div>
       )}
-      {endpoint && result?.url === endpoint && (!data || (p.commitLimit > 0 && data.commits === null)) && (
-        <p className="text-xs text-muted-foreground">Some GitHub details are temporarily unavailable.</p>
-      )}
-      {editing && name && <p className="text-xs text-muted-foreground">Open Preview to load the selected GitHub details.</p>}
+      {p.showRelease && data?.release?.state === "available" && (() => {
+        const rel = data.release;
+        const version = <span className="inline-flex rounded border border-emerald-400/50 bg-emerald-400/10 px-2 py-0.5 font-mono text-xs font-medium text-emerald-200">{rel.tag}</span>;
+        return <div className="space-y-2 border-t border-border pt-3">
+          <p className="text-xs font-medium text-muted-foreground">Latest stable release</p>
+          {editing ? version : <a href={href+"/releases/tag/"+encodeURIComponent(rel.tag)} className="inline-flex rounded underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring">{version}</a>}
+          {rel.title && rel.title !== rel.tag && <p className="text-sm text-foreground">{rel.title}</p>}
+          {(p.showReleaseDate && rel.publishedAt || p.showReleaseAssets && rel.assets !== undefined) && <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            {p.showReleaseDate && rel.publishedAt && <time dateTime={rel.publishedAt}>{rel.publishedAt.slice(0,10)}</time>}
+            {p.showReleaseAssets && rel.assets !== undefined && <span>{rel.assets} release {rel.assets === 1 ? "asset" : "assets"}</span>}
+          </div>}
+        </div>;
+      })()}
+      {p.showRelease && data?.release?.state === "none" && editing &&
+        <p className="text-xs text-muted-foreground">This repository has no stable release yet.</p>}
+      {editing && endpoint && result?.url !== endpoint &&
+        <p role="status" className="text-xs text-muted-foreground">Loading GitHub details…</p>}
+      {endpoint && result?.url === endpoint && (!data || (p.commitLimit > 0 && data.commits === null) || (p.showRelease && data.release?.state === "unavailable")) &&
+        <p role="status" className="text-xs text-muted-foreground">Some GitHub details are temporarily unavailable. Check that the repository is public and the name is correct.</p>}
+      {editing && name && !endpoint && <p className="text-xs text-muted-foreground">Select stats, commits, or a release in the inspector to show them here.</p>}
+      {editing && p.repository && !name && <p className="text-xs text-muted-foreground">Enter a public GitHub repository to load its details.</p>}
       {href && p.linkLabel && (editing
         ? <span className="text-sm font-medium">{p.linkLabel}</span>
         : <a href={href} className="inline-flex rounded-md border border-border px-3 py-2 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">{p.linkLabel}</a>)}

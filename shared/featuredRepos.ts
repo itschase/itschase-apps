@@ -13,11 +13,19 @@ export interface RepositoryProps {
   stats: RepoStat[];
   commitLimit: number;
   showCommitMessages: boolean;
+  showRelease?: boolean;
+  showReleaseDate?: boolean;
+  showReleaseAssets?: boolean;
 }
+
+export type FeaturedRelease =
+  | { state: "none" | "unavailable" }
+  | { state: "available"; tag: string; title?: string; publishedAt?: string; assets?: number };
 
 export interface RepositorySnapshot {
   stats: Partial<Record<RepoStat, string | number>>;
   commits: { sha: string; message?: string; date?: string }[] | null;
+  release?: FeaturedRelease;
 }
 
 export const DEFAULT_REPOSITORY_PROPS: RepositoryProps = {
@@ -43,6 +51,7 @@ export function sanitizeRepositoryProps(input: unknown): RepositoryProps {
     linkLabel: typeof p.linkLabel === "string" ? text(p.linkLabel,80) : DEFAULT_REPOSITORY_PROPS.linkLabel,
     stats: REPO_STATS.map(([key]) => key).filter((key) => Array.isArray(p.stats) && p.stats.includes(key)),
     commitLimit: Number.isInteger(p.commitLimit) && Number(p.commitLimit) >= 0 && Number(p.commitLimit) <= 5 ? Number(p.commitLimit) : 0,
-    showCommitMessages: p.showCommitMessages === true
+    showCommitMessages: p.showCommitMessages === true,
+    ...(p.showRelease === true ? { showRelease: true, showReleaseDate: p.showReleaseDate === true, showReleaseAssets: p.showReleaseAssets === true } : {})
   };
 }
