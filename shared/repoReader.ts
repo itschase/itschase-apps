@@ -1,4 +1,4 @@
-import { normalizeRepository, type RepositoryProps, type RepositorySnapshot, type RepoStat } from "../shared/featuredRepos";
+import { normalizeRepository, type RepositoryProps, type RepositorySnapshot, type RepoStat, type FeaturedRelease } from "./featuredRepos";
 
 const FRESH = 10 * 60_000;
 const RETRY_DELAY = 2 * 60_000;
@@ -7,7 +7,8 @@ const MAX_PENDING = 6;
 
 type Meta = { stats: Partial<Record<RepoStat, number | string>> };
 type Commit = { sha: string; message: string; date?: string };
-type Value = Meta | Commit[] | null;
+type Value = Meta | Commit[] | FeaturedRelease | null;
+const NO_RELEASE: FeaturedRelease = {state:"none"};
 
 /** Uses only public, unauthenticated GitHub data. Never uses the admin or diagnostics credential. */
 export function createPublicRepoReader(request: typeof fetch = fetch, now = () => Date.now()) {
@@ -28,12 +29,13 @@ export function createPublicRepoReader(request: typeof fetch = fetch, now = () =
     pending.set(key, job);
     return job;
   }
-  async function json(url: URL): Promise<unknown> {
-    const r = await request(url, {
+  async function json(url: URL, release = false): Promise<unknown> {
+    const r = await request(url.toString(), {
       redirect: "error",
       headers: { Accept: "application/vnd.github+json", "User-Agent": "itschase-apps-featured-repos" },
       signal: AbortSignal.timeout(4500)
     });
+    if (release && r.status === 404) return NO_RELEASE;
     return r.ok ? await r.json() : null;
   }
   return async function readRepository(props: RepositoryProps): Promise<RepositorySnapshot | null> {
@@ -75,7 +77,26 @@ export function createPublicRepoReader(request: typeof fetch = fetch, now = () =
       }) as Commit[] | null;
       commits = rows?.slice(0, props.commitLimit) ?? null;
     }
+    let release: FeaturedRelease | undefined;
+    if (props.showRelease) {
+      const value = await load("release:" + name, async () => {
+        const row = await json(new URL("https://api.github.com/repos/" + name + "/releases/latest"), true);
+        if (row === NO_RELEASE) return NO_RELEASE;
+        const raw = row as Record<string, unknown> | null;
+        if (!raw || raw.draft !== false || raw.prerelease !== false || typeof raw.tag_name !== "string") return null;
+        const tag = raw.tag_name.trim().replace(/[\u0000-\u001f\u007f]/g, "");
+        if (!tag || tag === "." || tag === ".." || tag.length > 160) return null;
+        const title = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0,160) : undefined;
+        const publishedAt = typeof raw.published_at === "string" && Number.isFinite(Date.parse(raw.published_at)) ? new Date(raw.published_at).toISOString() : undefined;
+        const assets = Array.isArray(raw.assets) ? raw.assets.length : undefined;
+        return { state: "available", tag, ...(title ? {title} : {}), ...(publishedAt ? {publishedAt} : {}), ...(assets !== undefined ? {assets} : {}) };
+      }) as FeaturedRelease | null;
+      release = value?.state === "available"
+        ? { state: "available", tag:value.tag, ...(value.title ? {title:value.title} : {}), ...(props.showReleaseDate && value.publishedAt ? {publishedAt:value.publishedAt} : {}), ...(props.showReleaseAssets && value.assets !== undefined ? {assets:value.assets} : {}) }
+        : value ?? {state:"unavailable"};
+    }
     return {
+      ...(release ? {release} : {}),
       stats: Object.fromEntries(props.stats.filter(key => meta.stats[key] !== undefined).map(key => [key, meta.stats[key]])),
       commits: commits?.map(({sha,message,date})=>({sha,...(props.showCommitMessages && message ? {message} : {}),...(date ? {date} : {})})) ?? null
     };

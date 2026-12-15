@@ -198,7 +198,24 @@ export function BlockInspector({
               <Label htmlFor="blk-repo-messages">Show commit messages</Label>
               <Switch id="blk-repo-messages" checked={p.showCommitMessages} onCheckedChange={on=>updateProps({showCommitMessages:on})} />
             </div>}
-            <p className="text-xs text-muted-foreground">Open Preview to load GitHub data. Private repos aren’t supported.</p>
+            <fieldset className="space-y-3">
+              <legend className="mb-1 text-xs font-medium">Release details</legend>
+              <div className="flex items-center justify-between gap-3">
+                <Label htmlFor="blk-repo-release">Show latest stable release</Label>
+                <Switch id="blk-repo-release" checked={p.showRelease === true} onCheckedChange={on=>updateProps({showRelease:on})} />
+              </div>
+              {p.showRelease && <React.Fragment>
+                <div className="flex items-center justify-between gap-3">
+                  <Label htmlFor="blk-repo-release-date">Show release date</Label>
+                  <Switch id="blk-repo-release-date" checked={p.showReleaseDate === true} onCheckedChange={on=>updateProps({showReleaseDate:on})} />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <Label htmlFor="blk-repo-release-assets">Show release asset count</Label>
+                  <Switch id="blk-repo-release-assets" checked={p.showReleaseAssets === true} onCheckedChange={on=>updateProps({showReleaseAssets:on})} />
+                </div>
+              </React.Fragment>}
+            </fieldset>
+            <p className="text-xs text-muted-foreground">Selected details appear in the canvas and Preview. Private repositories aren’t supported.</p>
           </div>;
         })()}
 

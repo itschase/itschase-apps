@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createApp } from "../server";
 import { createCmsStore } from "../server/cmsStore";
-import { createPublicRepoReader } from "../server/featuredRepos";
+import { createPublicRepoReader } from "../shared/repoReader";
 import { createFeaturedRepositoriesSection } from "../shared/pagePresets";
 import { createBlock, sanitizeBlocks } from "../shared/cmsTypes";
 import { DEFAULT_REPOSITORY_PROPS, normalizeRepository, sanitizeRepositoryProps, type RepositoryProps } from "../shared/featuredRepos";
@@ -98,4 +98,34 @@ test("anonymous stats only resolve cards present in the current published revisi
   assert.deepEqual(await response.json(),{snapshot:{stats:{stars:5},commits:null}});
   assert.equal((await fetch(base+path.replace("repo-card","no-card"))).status,404);
   assert.deepEqual(calls,[root]);
+});
+
+test("stable release badges are opt-in and expose only enabled fields", async () => {
+  const calls:string[]=[];
+  const reader=createPublicRepoReader(async (url) => {
+    const u=String(url);calls.push(u);
+    if(u===root+"/releases/latest")return Response.json({tag_name:"v1.2",name:"Release v1.2",published_at:"2026-12-12T04:15:00Z",draft:false,prerelease:false,assets:[{name:"tool.zip",download_count:5}],html_url:"https://untrusted.example",body:"Not included"});
+    return mockGitHub(u);
+  });
+  const base={...DEFAULT_REPOSITORY_PROPS,repository:"itschase/blocktok",stats:[] as RepoStatList,commitLimit:0};
+  assert.deepEqual(await reader(base),{stats:{},commits:null});
+  assert.deepEqual(calls,[root]);
+  assert.deepEqual(await reader({...base,showRelease:true}),{stats:{},commits:null,release:{state:"available",tag:"v1.2",title:"Release v1.2"}});
+  const selected=sanitizeRepositoryProps({...base,showRelease:true,showReleaseDate:true,showReleaseAssets:true});
+  assert.deepEqual(await reader(selected),{stats:{},commits:null,release:{state:"available",tag:"v1.2",title:"Release v1.2",publishedAt:"2026-12-12T04:15:00.000Z",assets:1}});
+  assert.deepEqual(calls,[root,root+"/releases/latest"]);
+});
+
+test("missing stable release is distinct from unavailable, drafts, or prereleases", async () => {
+  const props={...DEFAULT_REPOSITORY_PROPS,repository:"itschase/blocktok",commitLimit:0,showRelease:true};
+  for (const [reply,state] of [
+    [()=>new Response(null,{status:404}),"none"],
+    [()=>new Response(null,{status:403}),"unavailable"],
+    [()=>Response.json({tag_name:"v2-preview",draft:false,prerelease:true}),"unavailable"],
+    [()=>Response.json({tag_name:"v2",draft:true,prerelease:false}),"unavailable"],
+    [()=>Response.json({tag_name:"..",draft:false,prerelease:false}),"unavailable"]
+  ] as const) {
+    const reader=createPublicRepoReader(async url=>String(url)===root ? mockGitHub(root) : reply());
+    assert.deepEqual((await reader(props))?.release,{state});
+  }
 });
