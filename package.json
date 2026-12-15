@@ -9,7 +9,7 @@
     "start": "tsx server-local.ts",
     "build": "vite build && tsc --noEmit",
     "lint": "tsc --noEmit && node --check runtime.mjs worker.mjs blocktok-delivery.mjs blocktok-public-fields.mjs worker.test.mjs blocktok-v3.test.mjs",
-    "test": "node --test worker.test.mjs blocktok-v3.test.mjs && tsx --test tests/app.test.ts tests/notify.test.ts tests/github.test.ts",
+    "test": "node --test worker.test.mjs blocktok-v3.test.mjs && tsx --test tests/app.test.ts tests/notify.test.ts tests/github.test.ts tests/page-builder.test.ts",
     "stage:check": "npm run build && wrangler deploy --dry-run -c wrangler.local.jsonc --outdir .wrangler/stage-bundle",
     "stage:local": "wrangler dev --local -c wrangler.local.jsonc",
     "test:stage-runtime": "node --test tests/cloudflare-stage.test.mjs"

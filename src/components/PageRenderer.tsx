@@ -6,6 +6,7 @@ import {
   type AlignToken,
   type BackgroundToken,
   type ButtonProps,
+  type CardProps,
   type ColumnsProps,
   type DividerProps,
   type HeadingProps,
@@ -73,10 +74,19 @@ const SPACER_CLASS: Record<SpacerProps["size"], string> = {
   xl: "h-28"
 };
 
+const DESKTOP_COLS = { 1: "md:grid-cols-1", 2: "md:grid-cols-2", 3: "md:grid-cols-3", 4: "md:grid-cols-4" };
+const GRID_COLS = { 1: "grid-cols-1", 2: "grid-cols-2", 3: "grid-cols-3", 4: "grid-cols-4" };
+const CARD_ACCENT = { neutral: "border-t-neutral-600", violet: "border-t-violet-400", teal: "border-t-teal-400", amber: "border-t-amber-400" };
+const CARD_RADIUS = { small: "rounded-md", medium: "rounded-xl", large: "rounded-2xl" };
+const HEADING_SIZE = {
+  small: "text-base sm:text-lg", medium: "text-xl sm:text-2xl",
+  large: "text-2xl sm:text-3xl", display: "text-3xl sm:text-4xl",
+};
+
 function RichTextBody({ text }: { text: string }) {
   const paragraphs = text.split(/\n{2,}/);
   return (
-    <div className="space-y-4 text-[15px] leading-relaxed text-neutral-300">
+    <div className="space-y-4 break-words text-[15px] leading-relaxed text-neutral-300">
       {paragraphs.map((para, pIdx) => {
         const lines = para.split("\n").filter((l) => l.length > 0);
         const isBulletList = lines.length > 0 && lines.every((l) => /^\s*[-*]\s+/.test(l));
@@ -146,7 +156,11 @@ function renderInline(line: string): React.ReactNode[] {
   });
 }
 
-function ImageBlockView({ props, isPublic }: { props: ImageProps; isPublic: boolean }) {
+const IMAGE_SIZE = { small: "max-w-24", medium: "max-w-44", large: "max-w-xs", full: "max-w-none" };
+const IMAGE_SHAPE = { square: "rounded-none", rounded: "rounded-md", soft: "rounded-2xl", circle: "rounded-full" };
+const IMAGE_POSITION = { center: "object-center", top: "object-top", bottom: "object-bottom" };
+
+function ImageBlockView({ props, isPublic, align }: { props: ImageProps; isPublic: boolean; align: AlignToken }) {
   const [failed, setFailed] = React.useState(false);
   const resolvedSrc = React.useMemo(() => {
     if (isPublic && props.assetId) {
@@ -160,8 +174,10 @@ function ImageBlockView({ props, isPublic }: { props: ImageProps; isPublic: bool
     setFailed(false);
   }, [resolvedSrc]);
 
+  const shape = props.shape ?? "rounded";
+  const boxClass = cn("w-full", IMAGE_SIZE[props.displaySize ?? "full"], align === "center" ? "mx-auto" : align === "right" ? "ml-auto" : "");
   const aspectClass =
-    props.aspect === "16:9"
+    shape === "circle" ? "aspect-square" : props.aspect === "16:9"
       ? "aspect-video"
       : props.aspect === "4:3"
         ? "aspect-[4/3]"
@@ -173,7 +189,8 @@ function ImageBlockView({ props, isPublic }: { props: ImageProps; isPublic: bool
     return (
       <div
         className={cn(
-          "flex w-full flex-col items-center justify-center gap-2 rounded-md border border-dashed border-border bg-[#0d0d10] p-8 text-center text-xs text-muted-foreground",
+          boxClass, IMAGE_SHAPE[shape],
+          "flex flex-col items-center justify-center gap-2 overflow-hidden border border-dashed border-border bg-[#0d0d10] p-2 text-center text-xs text-muted-foreground",
           aspectClass || "min-h-[180px]"
         )}
       >
@@ -184,16 +201,18 @@ function ImageBlockView({ props, isPublic }: { props: ImageProps; isPublic: bool
   }
 
   return (
-    <figure className="w-full space-y-2">
-      <div className={cn("w-full overflow-hidden rounded-md border border-border bg-[#0d0d10]", aspectClass)}>
+    <figure className={cn(boxClass, "space-y-2")}>
+      <div className={cn("w-full overflow-hidden border border-border bg-[#0d0d10]", IMAGE_SHAPE[shape], aspectClass)}>
         <img
           src={resolvedSrc}
           alt={props.alt || ""}
           referrerPolicy="no-referrer"
+          loading="lazy" decoding="async"
           onError={() => setFailed(true)}
           className={cn(
             "h-full w-full",
-            props.fit === "contain" ? "object-contain" : "object-cover"
+            props.fit === "contain" ? "object-contain" : "object-cover",
+            IMAGE_POSITION[props.position ?? "center"]
           )}
         />
       </div>
@@ -242,15 +261,22 @@ export function PageRenderer({
           : isHiddenOnDesktop
             ? "opacity-40"
             : ""
-        : cn(isHiddenOnMobile && "hidden md:block", isHiddenOnDesktop && "md:hidden");
+          : !isPublic
+            ? (viewport === "mobile" ? isHiddenOnMobile : isHiddenOnDesktop) ? "hidden" : ""
+            : isHiddenOnMobile && isHiddenOnDesktop
+              ? "hidden"
+              : cn(isHiddenOnMobile && "hidden md:block", isHiddenOnDesktop && "md:hidden");
 
       const wrapperClass = cn(
-        "w-full",
+        "w-full min-w-0",
         WIDTH_CLASS[s.width],
         PADDING_Y[s.paddingY],
         PADDING_X[s.paddingX],
         MARGIN_Y[s.marginY],
         BG_CLASS[s.background],
+        block.type === "card" && "h-full border border-border border-t-2",
+        block.type === "card" && CARD_ACCENT[(block.props as CardProps).accent],
+        block.type === "card" && CARD_RADIUS[(block.props as CardProps).radius],
         s.align === "center" ? "mx-auto" : s.align === "right" ? "ml-auto" : "",
         visibilityClass
       );
@@ -275,10 +301,20 @@ export function PageRenderer({
           );
           break;
         }
+        case "card": {
+          inner = (
+            <article className={cn("min-w-0 space-y-2", ALIGN_CLASS[s.align])}>
+              {renderBlockList(block.children ?? [], block.id)}
+              {editor?.renderDropZone?.(block.id)}
+            </article>
+          );
+          break;
+        }
         case "heading": {
           const p = block.props as HeadingProps;
           const Tag = p.level === 1 ? "h1" : p.level === 3 ? "h3" : "h2";
-          const sizeClass =
+          const customSize = p.size && p.size !== "auto" ? HEADING_SIZE[p.size] : undefined;
+          const sizeClass = customSize ? cn(customSize, "font-semibold tracking-tight text-foreground") :
             p.level === 1
               ? "text-3xl sm:text-4xl font-semibold tracking-tight text-foreground"
               : p.level === 2
@@ -304,15 +340,18 @@ export function PageRenderer({
               )}
             />
           ) : (
+            <>
+            {p.eyebrow && <p className={cn("mb-2 break-words text-xs font-medium uppercase tracking-widest text-muted-foreground", s.align === "center" ? "text-center" : s.align === "right" ? "text-right" : "text-left")}>{p.eyebrow}</p>}
             <Tag
               onDoubleClick={editor ? () => editor.onStartInlineEdit(block.id) : undefined}
               className={cn(
-                sizeClass,
+                sizeClass, "break-words",
                 s.align === "center" ? "text-center" : s.align === "right" ? "text-right" : "text-left"
               )}
             >
               {p.text}
             </Tag>
+            </>
           );
           break;
         }
@@ -347,14 +386,14 @@ export function PageRenderer({
           break;
         }
         case "image": {
-          inner = <ImageBlockView props={block.props as ImageProps} isPublic={isPublic} />;
+          inner = <ImageBlockView props={block.props as ImageProps} isPublic={isPublic} align={s.align} />;
           break;
         }
         case "button": {
           const p = block.props as ButtonProps;
           const safeHref = isSafeUrl(p.href) ? p.href : "/";
           const btnClass = cn(
-            "inline-flex items-center justify-center rounded-md px-4 py-2 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "inline-flex items-center justify-center rounded-md px-4 py-2 text-sm font-medium transition-colors max-w-full whitespace-normal break-words text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             p.variant === "primary"
               ? "bg-primary text-primary-foreground hover:bg-neutral-200"
               : p.variant === "secondary"
@@ -400,7 +439,7 @@ export function PageRenderer({
                   target={p.openInNewTab && safeHref.startsWith("http") ? "_blank" : undefined}
                   rel={p.openInNewTab && safeHref.startsWith("http") ? "noopener noreferrer" : undefined}
                   onClick={(e) => {
-                    if (onNavigate && safeHref.startsWith("/") && !p.openInNewTab) {
+                    if (onNavigate && safeHref.startsWith("/") && !p.openInNewTab && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                       e.preventDefault();
                       onNavigate(safeHref);
                     }
@@ -426,18 +465,13 @@ export function PageRenderer({
         case "columns": {
           const p = block.props as ColumnsProps;
           const gapClass = p.gap === "sm" ? "gap-4" : p.gap === "lg" ? "gap-10" : "gap-6";
-          const colClass =
-            viewport === "mobile" && s.stackOnMobile !== false
-              ? "grid-cols-1"
-              : p.count === 3
-                ? s.stackOnMobile !== false
-                  ? "grid-cols-1 md:grid-cols-3"
-                  : "grid-cols-3"
-                : s.stackOnMobile !== false
-                  ? "grid-cols-1 md:grid-cols-2"
-                  : "grid-cols-2";
+          const mobile = p.mobileCount === "same" || (!p.mobileCount && s.stackOnMobile === false)
+            ? p.count : Math.min(p.count, p.mobileCount ?? 1) as ColumnsProps["count"];
+          const colClass = isPublic
+            ? cn(GRID_COLS[mobile], DESKTOP_COLS[p.count])
+            : GRID_COLS[viewport === "mobile" ? mobile : p.count];
           inner = (
-            <div className={cn("grid w-full", colClass, gapClass)}>
+            <div className={cn("grid w-full items-stretch", colClass, gapClass)}>
               {p.columns.map((colBlocks, colIdx) => (
                 <div key={colIdx} className="min-w-0 space-y-2">
                   {colBlocks.length > 0 ? (

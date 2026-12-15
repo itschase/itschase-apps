@@ -1,4 +1,4 @@
-import { createBlock, type ColumnsProps, type PageBlock } from "@shared/cmsTypes";
+import { createBlock, type SectionProps, type ColumnsProps, type PageBlock } from "../../shared/cmsTypes";
 
 function clone<T>(val: T): T {
   return structuredClone(val);
@@ -7,7 +7,7 @@ function clone<T>(val: T): T {
 function assignFreshIds(block: PageBlock): PageBlock {
   const copy = clone(block);
   copy.id = createBlock(copy.type).id;
-  if (copy.type === "section" && copy.children) {
+  if ((copy.type === "section" || copy.type === "card") && copy.children) {
     copy.children = copy.children.map(assignFreshIds);
   }
   if (copy.type === "columns") {
@@ -20,7 +20,7 @@ function assignFreshIds(block: PageBlock): PageBlock {
 export function findBlock(blocks: PageBlock[], id: string): PageBlock | null {
   for (const b of blocks) {
     if (b.id === id) return b;
-    if (b.type === "section" && b.children) {
+    if ((b.type === "section" || b.type === "card") && b.children) {
       const found = findBlock(b.children, id);
       if (found) return found;
     }
@@ -42,7 +42,7 @@ export function updateBlock(
 ): PageBlock[] {
   return blocks.map((b) => {
     if (b.id === id) return updater(clone(b));
-    if (b.type === "section" && b.children) {
+    if ((b.type === "section" || b.type === "card") && b.children) {
       return { ...b, children: updateBlock(b.children, id, updater) };
     }
     if (b.type === "columns") {
@@ -63,7 +63,7 @@ export function removeBlock(blocks: PageBlock[], id: string): PageBlock[] {
   const filtered: PageBlock[] = [];
   for (const b of blocks) {
     if (b.id === id) continue;
-    if (b.type === "section" && b.children) {
+    if ((b.type === "section" || b.type === "card") && b.children) {
       filtered.push({ ...b, children: removeBlock(b.children, id) });
     } else if (b.type === "columns") {
       const p = b.props as ColumnsProps;
@@ -83,13 +83,13 @@ export function duplicateBlock(blocks: PageBlock[], id: string): { blocks: PageB
   function walk(list: PageBlock[]): PageBlock[] {
     const out: PageBlock[] = [];
     for (const b of list) {
-      if (b.id === id) {
+      if (b.id === id && list.length < 120) {
         const dup = assignFreshIds(b);
         newId = dup.id;
         out.push(b, dup);
         continue;
       }
-      if (b.type === "section" && b.children) {
+      if ((b.type === "section" || b.type === "card") && b.children) {
         out.push({ ...b, children: walk(b.children) });
       } else if (b.type === "columns") {
         const p = b.props as ColumnsProps;
@@ -115,7 +115,7 @@ export function moveBlock(blocks: PageBlock[], id: string, direction: "up" | "do
       return next;
     }
     return list.map((b) => {
-      if (b.type === "section" && b.children) {
+      if ((b.type === "section" || b.type === "card") && b.children) {
         return { ...b, children: walk(b.children) };
       }
       if (b.type === "columns") {
@@ -131,7 +131,7 @@ export function moveBlock(blocks: PageBlock[], id: string, direction: "up" | "do
 /**
  * parentKey formats:
  * - null -> root blocks
- * - "<sectionId>" -> section children
+ * - "<sectionId>" -> section or card children
  * - "<columnsId>:col:<index>" -> columns[index]
  */
 export function insertBlockAt(
@@ -140,6 +140,7 @@ export function insertBlockAt(
   parentKey: string | null,
   index?: number
 ): PageBlock[] {
+  if (!canInsertBlockAt(blocks, newBlock, parentKey)) return blocks;
   if (parentKey === null) {
     const next = [...blocks];
     const pos = index === undefined ? next.length : Math.max(0, Math.min(index, next.length));
@@ -166,7 +167,7 @@ export function insertBlockAt(
   }
 
   return updateBlock(blocks, parentKey, (b) => {
-    if (b.type !== "section") return b;
+    if (b.type !== "section" && b.type !== "card") return b;
     const children = [...(b.children ?? [])];
     const pos = index === undefined ? children.length : Math.max(0, Math.min(index, children.length));
     children.splice(pos, 0, newBlock);
@@ -182,15 +183,13 @@ export function reorderBlockTo(
 ): PageBlock[] {
   const source = findBlock(blocks, sourceId);
   if (!source) return blocks;
-  // Prevent dragging a container into itself or one of its own descendants
-  if (targetParentKey && (targetParentKey === sourceId || targetParentKey.startsWith(sourceId + ":"))) {
-    return blocks;
-  }
-  if (targetParentKey && source.children && findBlock(source.children, targetParentKey.split(":")[0])) {
-    return blocks;
-  }
+  const targetId = targetParentKey?.split(":")[0];
+  if (targetId && findBlock([source], targetId)) return blocks;
+  const current = findBlockLocation(blocks, sourceId);
+  const index = targetParentKey === current?.key && targetIndex > current.index ? targetIndex - 1 : targetIndex;
   const withoutSource = removeBlock(blocks, sourceId);
-  return insertBlockAt(withoutSource, source, targetParentKey, targetIndex);
+  if (!canInsertBlockAt(withoutSource, source, targetParentKey)) return blocks;
+  return insertBlockAt(withoutSource, source, targetParentKey, index);
 }
 
 export function flattenOutline(
@@ -209,12 +208,12 @@ export function flattenOutline(
     } else if (b.type === "button") {
       const t = (b.props as { label: string }).label.trim();
       label = t ? `Button: ${t.slice(0, 24)}` : "Button";
-    } else if (b.type === "section") {
+    } else if (b.type === "section" || b.type === "card") {
       const t = (b.props as { label?: string }).label?.trim();
-      label = t ? `Section: ${t.slice(0, 24)}` : "Section";
+      label = t ? `${label}: ${t.slice(0, 24)}` : label;
     }
     items.push({ block: b, depth, label });
-    if (b.type === "section" && b.children) {
+    if ((b.type === "section" || b.type === "card") && b.children) {
       items.push(...flattenOutline(b.children, depth + 1));
     } else if (b.type === "columns") {
       const cols = (b.props as ColumnsProps).columns;
@@ -226,4 +225,47 @@ export function flattenOutline(
     }
   }
   return items;
+}
+
+function findBlockLocation(blocks: PageBlock[], id: string, key: string | null = null, depth = 0): { key: string | null; depth: number; index: number } | null {
+  for (const [index, block] of blocks.entries()) {
+    if (block.id === id) return { key, depth, index };
+    if (block.children) {
+      const found = findBlockLocation(block.children, id, block.id, depth + 1);
+      if (found) return found;
+    }
+    if (block.type === "columns") {
+      for (const [col, children] of (block.props as ColumnsProps).columns.entries()) {
+        const found = findBlockLocation(children, id, block.id + ":col:" + col, depth + 1);
+        if (found) return found;
+      }
+    }
+  }
+  return null;
+}
+
+function subtreeDepth(block: PageBlock): number {
+  const children = block.type === "columns" ? (block.props as ColumnsProps).columns.flat() : block.children ?? [];
+  return children.length ? 1 + Math.max(...children.map(subtreeDepth)) : 0;
+}
+
+export function canInsertBlockAt(blocks: PageBlock[], block: PageBlock, key: string | null): boolean {
+  if (key === null) return blocks.length < 120 && subtreeDepth(block) <= 4;
+  const [id, kind, rawCol] = key.split(":");
+  const parent = findBlock(blocks, id);
+  const location = findBlockLocation(blocks, id);
+  if (!parent || !location || location.depth + 1 + subtreeDepth(block) > 4) return false;
+  const column = kind === "col" && parent.type === "columns" ? (parent.props as ColumnsProps).columns[Number(rawCol)] : undefined;
+  if (kind === "col") return Boolean(column && column.length < 120);
+  return (parent.type === "section" || parent.type === "card") && (parent.children?.length ?? 0) < 120;
+}
+
+export function resizeColumns(columns: PageBlock[][], count: ColumnsProps["count"]): PageBlock[][] {
+  return Array.from({ length: count }, (_, index) =>
+    index === count - 1 ? columns.slice(index).flat() : columns[index] ?? []
+  );
+}
+
+export function hasApplicationsSection(blocks: PageBlock[]): boolean {
+  return flattenOutline(blocks).some(({ block }) => block.type === "section" && (block.props as SectionProps).preset === "applications");
 }

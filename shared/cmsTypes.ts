@@ -1,5 +1,6 @@
 export type BlockType =
   | "section"
+  | "card"
   | "heading"
   | "richtext"
   | "image"
@@ -28,6 +29,8 @@ export interface BlockStyle {
 export interface HeadingProps {
   level: 1 | 2 | 3;
   text: string;
+  eyebrow?: string;
+  size?: "auto" | "small" | "medium" | "large" | "display";
 }
 
 export interface RichTextProps {
@@ -40,6 +43,9 @@ export interface ImageProps {
   caption?: string;
   aspect: "auto" | "16:9" | "4:3" | "1:1";
   fit: "cover" | "contain";
+  shape?: "square" | "rounded" | "soft" | "circle";
+  displaySize?: "small" | "medium" | "large" | "full";
+  position?: "center" | "top" | "bottom";
   assetId?: string;
 }
 
@@ -55,7 +61,8 @@ export interface DividerProps {
 }
 
 export interface ColumnsProps {
-  count: 2 | 3;
+  count: 1 | 2 | 3 | 4;
+  mobileCount?: 1 | 2 | "same";
   gap: "sm" | "md" | "lg";
   columns: PageBlock[][];
 }
@@ -66,6 +73,13 @@ export interface SpacerProps {
 
 export interface SectionProps {
   label?: string;
+  preset?: "applications";
+}
+
+export interface CardProps {
+  label: string;
+  accent: "neutral" | "violet" | "teal" | "amber";
+  radius: "small" | "medium" | "large";
 }
 
 export interface PageBlock {
@@ -74,6 +88,7 @@ export interface PageBlock {
   style: BlockStyle;
   props:
     | SectionProps
+    | CardProps
     | HeadingProps
     | RichTextProps
     | ImageProps
@@ -173,6 +188,14 @@ export function createBlock(type: BlockType, id?: string): PageBlock {
         props: { label: "Section" },
         children: []
       };
+    case "card":
+      return {
+        id: blockId,
+        type: "card",
+        style: { ...DEFAULT_BLOCK_STYLE, paddingY: "md", paddingX: "md", width: "full", background: "surface" },
+        props: { label: "Card", accent: "neutral", radius: "medium" },
+        children: []
+      };
     case "heading":
       return {
         id: blockId,
@@ -234,7 +257,7 @@ export function isSafeUrl(raw: string): boolean {
     if (code <= 31 || code === 127) return false;
   }
   if (trimmed.startsWith("/")) {
-    return !trimmed.startsWith("//");
+    return !trimmed.startsWith("//") && !trimmed.includes("\\");
   }
   if (trimmed.startsWith("#")) {
     return trimmed.length > 1;
@@ -287,6 +310,7 @@ const VALID_ALIGN = new Set<AlignToken>(["left", "center", "right"]);
 const VALID_BG = new Set<BackgroundToken>(["transparent", "surface", "elevated", "subtle"]);
 const VALID_TYPES = new Set<BlockType>([
   "section",
+  "card",
   "heading",
   "richtext",
   "image",
@@ -335,15 +359,24 @@ export function sanitizeBlocks(raw: unknown, depth = 0): PageBlock[] {
           id,
           type,
           style,
-          props: { label },
+          props: { label, ...(props.preset === "applications" ? { preset: "applications" as const } : {}) },
           children: sanitizeBlocks(candidate.children, depth + 1)
         });
+        break;
+      }
+      case "card": {
+        const label = typeof props.label === "string" ? props.label.slice(0, 80) : "Card";
+        const accent = props.accent === "violet" || props.accent === "teal" || props.accent === "amber" ? props.accent : "neutral";
+        const radius = props.radius === "small" || props.radius === "large" ? props.radius : "medium";
+        out.push({ id, type, style, props: { label, accent, radius }, children: sanitizeBlocks(candidate.children, depth + 1) });
         break;
       }
       case "heading": {
         const level = props.level === 1 || props.level === 2 || props.level === 3 ? props.level : 2;
         const text = typeof props.text === "string" ? props.text.slice(0, 300) : "";
-        out.push({ id, type, style, props: { level, text } });
+        const eyebrow = typeof props.eyebrow === "string" ? props.eyebrow.slice(0, 100) : "";
+        const size = props.size === "small" || props.size === "medium" || props.size === "large" || props.size === "display" ? props.size : "auto";
+        out.push({ id, type, style, props: { level, text, ...(eyebrow ? { eyebrow } : {}), ...(size !== "auto" ? { size } : {}) } });
         break;
       }
       case "richtext": {
@@ -359,11 +392,14 @@ export function sanitizeBlocks(raw: unknown, depth = 0): PageBlock[] {
         const aspect =
           props.aspect === "16:9" || props.aspect === "4:3" || props.aspect === "1:1" ? props.aspect : "auto";
         const fit = props.fit === "contain" ? "contain" : "cover";
+        const shape = props.shape === "square" || props.shape === "rounded" || props.shape === "soft" || props.shape === "circle" ? props.shape : undefined;
+        const displaySize = props.displaySize === "small" || props.displaySize === "medium" || props.displaySize === "large" || props.displaySize === "full" ? props.displaySize : undefined;
+        const position = props.position === "top" || props.position === "bottom" || props.position === "center" ? props.position : undefined;
         const assetId =
           typeof props.assetId === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(props.assetId)
             ? props.assetId
             : undefined;
-        out.push({ id, type, style, props: { src, alt, caption, aspect, fit, ...(assetId ? { assetId } : {}) } });
+        out.push({ id, type, style, props: { src, alt, caption, aspect, fit, ...(shape ? { shape } : {}), ...(displaySize ? { displaySize } : {}), ...(position ? { position } : {}), ...(assetId ? { assetId } : {}) } });
         break;
       }
       case "button": {
@@ -382,13 +418,14 @@ export function sanitizeBlocks(raw: unknown, depth = 0): PageBlock[] {
         break;
       }
       case "columns": {
-        const count = props.count === 3 ? 3 : 2;
+        const count = props.count === 1 || props.count === 3 || props.count === 4 ? props.count : 2;
+        const mobileCount = props.mobileCount === 1 || props.mobileCount === 2 || props.mobileCount === "same" ? props.mobileCount : undefined;
         const gap = props.gap === "sm" || props.gap === "lg" ? props.gap : "md";
         const rawCols = Array.isArray(props.columns) ? props.columns : [];
         const columns: PageBlock[][] = Array.from({ length: count }, (_, idx) =>
           sanitizeBlocks(rawCols[idx], depth + 1)
         );
-        out.push({ id, type, style, props: { count, gap, columns } });
+        out.push({ id, type, style, props: { count, gap, columns, ...(mobileCount !== undefined ? { mobileCount } : {}) } });
         break;
       }
       case "spacer": {
@@ -410,7 +447,7 @@ export function collectAssetIdsFromBlocks(blocks: PageBlock[], into = new Set<st
       if (p.assetId) into.add(p.assetId);
       const match = /^\/api\/(?:admin|public)\/media\/([a-zA-Z0-9_-]+)$/.exec(p.src);
       if (match) into.add(match[1]);
-    } else if (block.type === "section" && block.children) {
+    } else if ((block.type === "section" || block.type === "card") && block.children) {
       collectAssetIdsFromBlocks(block.children, into);
     } else if (block.type === "columns") {
       const c = block.props as ColumnsProps;
