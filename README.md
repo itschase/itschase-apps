@@ -17,6 +17,20 @@
 
 The public hub is open to visitors. The administration console is restricted to the configured Discord owner account.
 
+## Choose the right workflow
+
+| If you want to… | Start here | Check before you finish |
+| :--- | :--- | :--- |
+| Offer a BlockTok update | **BlockTok** and [GitHub Releases](https://github.com/itschase/BlockTok/releases) | Verify the release asset first. Changing update policy does not change or upload the asset. |
+| Investigate a missing BlockTok report | **BlockTok** and the [diagnostic delivery guide below](#diagnostic-delivery) | Check the exact build and distinguish a client submission from a confirmed GitHub publication. |
+| Reclaim GitHub Actions storage | **GitHub Management → Actions Cleanup** | Confirm the repository, eligible run count, and age limit. Download anything you want to keep. |
+| Send build alerts to a channel | **Cloudflare Build Notifiers → Configure** | Send a labeled test, then check a real Workers Builds event in History. |
+| Check that the notifier bot joined a server | **Discord** | Check channel permissions separately; seeing the server does not verify the channel destination. |
+| Change content on the public hub | **Pages** | Preview desktop and mobile before publishing; saving a draft does not update the public page. |
+
+> [!NOTE]
+> These connectors run independently. For example, pausing GitHub Actions cleanup does not pause BlockTok reports or Discord build alerts.
+
 ---
 
 ## BlockTok
@@ -61,6 +75,15 @@ Change policy in **Admin → BlockTok**. Review the diff before saving. The cons
 | `POST /api/blocktok/v3/diagnostics` | Validates [schema 3 reports](#blocktok-schema-3). |
 | Legacy `/api/blocktok/v1/reports`, `/api/blocktok/v1/session` and `/blocktok/inbox/` | Compatibility intake and private review. The inbox is separately authenticated. |
 
+### When a report or update is missing
+
+| Symptom | Check next |
+| :--- | :--- |
+| The preview appears under Recent version checks but does not auto-upload | Confirm the exact version and preview number, grant eligibility for that build if appropriate, and check that the user opted in. A recent version check proves none of those. |
+| Update metadata loads, but an installed client shows no banner | Check the published release or preview selection and compare the version it offers with the installed version. Replacing an asset under the same version does not create a higher version for the client to detect. |
+| A session issue exists but continuation comments are missing | An issue can exist before a batch is fully published. Check for the missing parts and a confirmed receipt; let the original batch reconcile rather than submitting a second copy. |
+| A legacy report is not in GitHub | Check which interface accepted it. Private inbox and receipt-only queue activity are separate from schema 3 publication. |
+
 ### BlockTok schema 3
 
 The receiver accepts up to 144 KiB and 600 events per request. Rows carry relative timing, a fixed event vocabulary, and local operation or visit identifiers. Optional layout evidence is bounded to recognized technical fields.
@@ -96,6 +119,15 @@ GitHub Management uses a GitHub App installation to manage Actions retention for
 3. Review eligible counts and enable each repository separately. New policies start paused with seven-day retention and a default daily time of **3:00 a.m. America/New_York**. Changing retention requires a fresh check.
 
 **What deletion means:** Cleanup rescans before deleting and considers completed runs past the configured age. Deleting a run removes its logs and Actions artifacts permanently. Release assets, workflow definitions, repositories and branches are outside this cleanup. Stop prevents new deletions after any request already in flight. Only confirmed deletions are counted as deleted.
+
+### A conservative cleanup rollout
+
+| Phase | What to verify |
+| :--- | :--- |
+| **Connect** | GitHub shows the repository in the installation's selected access and the console can read it. A valid webhook receipt alone does not prove either. |
+| **Measure** | With cleanup paused, run **Check all**. Compare the eligible count and date boundary with the repository's Actions history. |
+| **Enable** | Start with one repository and a retention window that keeps the builds you still need. A manual cleanup is a deletion action, not a preview. |
+| **Audit** | Check the Activity Log for confirmed deletions and errors. If you stop a cleanup, verify which requests had already completed. |
 
 </details>
 
@@ -134,6 +166,18 @@ The Apps Worker consumes the configured project queues and routes **started**, *
 
 A dashboard save does **not** provision Cloudflare infrastructure. A new project also needs a Workers Builds trigger and event subscription, a queue, and a consumer in the production Worker config. Keep one consumer per queue; see the [notifier deployment and recovery guide](https://github.com/itschase/itschase-apps/blob/production/apps/BUILD-NOTIFIERS.md).
 
+### Read the result at the right step
+
+| What you see | What it proves | Where to look next |
+| :--- | :--- | :--- |
+| Labeled test arrives in Discord | Apps can render and send a test to that destination. | If real events are missing, check the Workers Builds trigger, queue subscription, branch filter, and enabled statuses. |
+| A real event appears in History without delivery | Apps saw the event, but an alert was not confirmed. | Inspect the recorded result, project settings and destination; resend only after ruling out an already delivered message. |
+| No real event appears in History | There is no matching entry in the visible history. | Check whether the build came from Workers Builds, used the expected branch, and produced a subscribed event. |
+| A template preview looks right | The example rendered with the preview values. | Use a labeled test to verify Discord formatting and actual destination. |
+
+> [!TIP]
+> Put the project and status first in the template; add the branch and short commit below it. Those four fields usually tell the reader whether an alert needs attention without opening Cloudflare.
+
 </details>
 
 ## Discord
@@ -155,6 +199,14 @@ A dashboard save does **not** provision Cloudflare infrastructure. A new project
 Invite the bot from Discord first. For bot-managed destinations, it needs **View Channel** and **Manage Webhooks** in the chosen channel. The Discord tab's Administrator indicator is an access report, not a requirement to grant server-wide Administrator for notifications. Verify delivery from the notifier's labeled test and history, not just the bot's guild list.
 
 Keep OAuth secrets, bot tokens, and webhook URLs in the intended server or Worker settings, never in GitHub, issue comments, or shared screenshots.
+
+### Choose the least access you need
+
+| Situation | Use |
+| :--- | :--- |
+| You only need to open the owner dashboard | Discord OAuth. No bot installation is needed just to sign in. |
+| You want Apps to pick a destination from joined servers and create or reuse its webhook | Bot-managed destination. Verify the bot's effective permissions in the target channel, including channel overrides. |
+| You already have a webhook managed by the destination owner | Manually supplied webhook. Rotate or replace it in Discord if it is exposed; removing it from Apps does not revoke it. |
 
 </details>
 
