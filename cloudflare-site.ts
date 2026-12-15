@@ -4,7 +4,7 @@ import type { DurableObjectNamespace, DurableObjectState, ExecutionContext } fro
 import { createApp } from "./server";
 import { createStateClients, DurableSiteState, type StateStorage } from "./server/durableState";
 import receiver, { getManagedRelease, listReleasedBuilds } from "./worker.mjs";
-import { BUILD_PAIR, type Channels } from "./shared/blockTokConfig";
+import { BUILD_PAIR, type Channels } from "./blocktok/shared/config";
 export { BlockTokReportPublisher } from "./runtime.mjs";
 
 import { BuildDiscord } from "./server/buildDiscord";

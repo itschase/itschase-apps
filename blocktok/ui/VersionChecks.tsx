@@ -1,7 +1,7 @@
 import * as React from "react";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
-import type { SamplePage } from "@shared/blockTokConfig";
+import type { SamplePage } from "../shared/config";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 

@@ -1,4 +1,4 @@
-import { BUILD_PAIR, type PolicySample, type SamplePage } from "../shared/blockTokConfig";
+import { BUILD_PAIR, type PolicySample, type SamplePage } from "../shared/config";
 
 export const SAMPLE_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const SAMPLE_PAGE_SIZE = 12;

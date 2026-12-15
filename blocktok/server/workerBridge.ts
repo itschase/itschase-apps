@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
-import worker from "../worker.mjs";
-import { BlockTokDelivery } from "../blocktok-delivery.mjs";
+import worker from "../runtime/receiver.mjs";
+import { BlockTokDelivery } from "../runtime/delivery.mjs";
 
 const EXACT_PAIR_REGEX = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7}):(0|[1-9]\d{0,7})$/;
 
@@ -347,7 +347,7 @@ export function createWorkerBridge(initialAllowlist?: string) {
         issueQueueKeyConfigured: Boolean(process.env["ISSUE_QUEUE_KEY"])
       },
       parityNote:
-        "Deployed receiver carries the 1.2.75 numeric attachment fix; verify worker.mjs validStructure parity before cutting over."
+        "Deployed receiver carries the 1.2.75 numeric attachment fix; verify blocktok/runtime/receiver.mjs validStructure parity before cutting over."
     };
   }
 

@@ -24,8 +24,8 @@ import {
   cmsStore,
   type CmsStore
 } from "./server/cmsStore";
-import { type PolicyAudit, type PolicyState, type SamplePage, type Channels, validWrite } from "./shared/blockTokConfig";
-import { workerBridge } from "./server/workerBridge";
+import { type PolicyAudit, type PolicyState, type SamplePage, type Channels, validWrite } from "./blocktok/shared/config";
+import { workerBridge } from "./blocktok/server/workerBridge";
 
 const DISCORD_AUTHORIZE_URL = "https://discord.com/oauth2/authorize";
 const DISCORD_TOKEN_URL = "https://discord.com/api/oauth2/token";
