@@ -175,21 +175,90 @@ export function insertBlockAt(
   });
 }
 
-export function reorderBlockTo(
-  blocks: PageBlock[],
-  sourceId: string,
-  targetParentKey: string | null,
-  targetIndex: number
-): PageBlock[] {
+export function canReorderBlockTo(
+  blocks: PageBlock[], sourceId: string, targetParentKey: string | null, targetIndex: number,
+  mode: "explicit" | "siblings" = "explicit"
+): boolean {
   const source = findBlock(blocks, sourceId);
-  if (!source) return blocks;
-  const targetId = targetParentKey?.split(":")[0];
-  if (targetId && findBlock([source], targetId)) return blocks;
   const current = findBlockLocation(blocks, sourceId);
-  const index = targetParentKey === current?.key && targetIndex > current.index ? targetIndex - 1 : targetIndex;
-  const withoutSource = removeBlock(blocks, sourceId);
-  if (!canInsertBlockAt(withoutSource, source, targetParentKey)) return blocks;
-  return insertBlockAt(withoutSource, source, targetParentKey, index);
+  if (!source || !current) return false;
+  if (targetParentKey === current.key) {
+    const length = current.key === null ? blocks.length : (() => {
+      const [id, , column] = current.key.split(":");
+      const parent = findBlock(blocks, id);
+      return parent?.type === "columns" ? (parent.props as ColumnsProps).columns[Number(column)]?.length ?? 0 : parent?.children?.length ?? 0;
+    })();
+    const slot = Math.max(0, Math.min(targetIndex, length));
+    return slot !== current.index && slot !== current.index + 1;
+  }
+  if (mode === "siblings") return false;
+  const targetId = targetParentKey?.split(":")[0];
+  return !(targetId && findBlock([source], targetId)) && canInsertBlockAt(blocks, source, targetParentKey);
+}
+
+export function reorderBlockTo(
+  blocks: PageBlock[], sourceId: string, targetParentKey: string | null, targetIndex: number,
+  mode: "explicit" | "siblings" = "explicit"
+): PageBlock[] {
+  if (!canReorderBlockTo(blocks, sourceId, targetParentKey, targetIndex, mode)) return blocks;
+  const source = findBlock(blocks, sourceId)!;
+  const current = findBlockLocation(blocks, sourceId)!;
+  const index = targetParentKey === current.key && targetIndex > current.index ? targetIndex - 1 : targetIndex;
+  return insertBlockAt(removeBlock(blocks, sourceId), source, targetParentKey, index);
+}
+
+export function listMoveDestinations(blocks: PageBlock[], sourceId: string) {
+  const destinations: Array<{ key: string | null; label: string; blocks: PageBlock[] }> = [];
+  const add = (key: string | null, label: string, children: PageBlock[]) => {
+    destinations.push({ key, label, blocks: children });
+  };
+  function walk(list: PageBlock[], path: string) {
+    list.forEach((block, index) => {
+      if (block.id === sourceId) return; // Exclude the entire moving subtree.
+      if (block.type === "section" || block.type === "card") {
+        const name = (block.props as SectionProps).label || block.type;
+        const label = path + " / " + name + " (" + (index + 1) + ")";
+        add(block.id, label, block.children ?? []);
+        walk(block.children ?? [], label);
+      } else if (block.type === "columns") {
+        (block.props as ColumnsProps).columns.forEach((col, i) => {
+          const label = path + " / Grid " + (index + 1) + " · Column " + (i + 1);
+          add(block.id + ":col:" + i, label, col);
+          walk(col, label);
+        });
+      }
+    });
+  }
+  add(null, "Page", blocks);
+  walk(blocks, "Page");
+  return destinations.filter(({ key, blocks: children }) =>
+    canReorderBlockTo(blocks, sourceId, key, 0) ||
+    canReorderBlockTo(blocks, sourceId, key, children.length)
+  );
+}
+
+export function siblingColumnBlocks(blocks: PageBlock[], id: string): Array<{ block: PageBlock; column: number; index: number }> {
+  const location = findBlockLocation(blocks, id);
+  const match = location?.key?.match(/^(.+):col:(\d+)$/);
+  if (!match) return [];
+  const parent = findBlock(blocks, match[1]);
+  if (parent?.type !== "columns") return [];
+  return (parent.props as ColumnsProps).columns.flatMap((col, column) =>
+    column === Number(match[2]) ? [] : col.map((block, index) => ({ block, column, index }))
+  );
+}
+
+export function swapColumnBlocks(blocks: PageBlock[], id: string, otherId: string): PageBlock[] {
+  if (!siblingColumnBlocks(blocks, id).some(({ block }) => block.id === otherId)) return blocks;
+  const first = findBlock(blocks, id)!;
+  const second = findBlock(blocks, otherId)!;
+  const gridId = findBlockLocation(blocks, id)!.key!.split(":")[0];
+  return updateBlock(blocks, gridId, (grid) => {
+    const props = grid.props as ColumnsProps;
+    return { ...grid, props: { ...props, columns: props.columns.map(col => col.map(block =>
+      block.id === id ? second : block.id === otherId ? first : block
+    )) } };
+  });
 }
 
 export function flattenOutline(

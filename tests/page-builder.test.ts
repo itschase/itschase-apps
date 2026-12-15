@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createBlock, isSafeUrl, sanitizeBlocks, type ColumnsProps, type ImageProps, type HeadingProps } from "../shared/cmsTypes";
 import { createApplicationsSection } from "../shared/pagePresets";
 import { createCmsStore } from "../server/cmsStore";
-import { canInsertBlockAt, duplicateBlock, findBlock, flattenOutline, hasApplicationsSection, insertBlockAt, reorderBlockTo, resizeColumns } from "../src/lib/blockTree";
+import { canInsertBlockAt, canReorderBlockTo, listMoveDestinations, siblingColumnBlocks, swapColumnBlocks, duplicateBlock, findBlock, flattenOutline, hasApplicationsSection, insertBlockAt, reorderBlockTo, resizeColumns } from "../src/lib/blockTree";
 import { PageRenderer } from "../src/components/PageRenderer";
 
 test("Applications appends to the homepage draft; existing public content stays unchanged until publish", () => {
@@ -97,4 +97,51 @@ test("media shape, size and crop focus are retained and render a square circular
   assert.match(html, /object-top/);
   assert.match(html, /object-contain/);
   assert.doesNotMatch(html, /aspect-video/);
+});
+
+test("between-block slots keep the original parent; explicit drops and moves can cross containers", () => {
+  const a = createBlock("heading", "first");
+  const b = createBlock("card", "card");
+  b.children = [createBlock("image", "logo")];
+  const columns = createBlock("columns", "grid");
+  columns.props = { count: 2, gap: "sm", columns: [[a, b], []] };
+  const section = createBlock("section", "group");
+  section.props = { label: "Applications" };
+  section.children = [columns];
+  const root = [section];
+  assert.equal(reorderBlockTo(root, "first", "grid:col:1", Infinity, "siblings"), root);
+  assert.equal(reorderBlockTo(root, "first", null, Infinity, "siblings"), root);
+  assert.equal(reorderBlockTo(root, "first", "grid:col:0", 0), root);
+  assert.equal(reorderBlockTo(root, "card", "grid:col:0", Infinity), root);
+  assert.equal(canReorderBlockTo(root, "group", "grid:col:1", 0), false);
+  assert.equal(listMoveDestinations(root, "group").length, 0);
+  assert.ok(listMoveDestinations(root, "card").some(x => x.key === "grid:col:1" && x.label.includes("Applications")));
+  const next = reorderBlockTo(root, "card", "grid:col:1", Infinity);
+  const cols = (findBlock(next, "grid")?.props as ColumnsProps).columns;
+  assert.deepEqual(cols.map(col => col.map(block => block.id)), [["first"], ["card"]]);
+  assert.equal(cols[1][0].children?.[0].id, "logo");
+  assert.equal((findBlock(root, "grid")?.props as ColumnsProps).columns[0].length, 2);
+  const reordered = reorderBlockTo(root, "card", "grid:col:0", 0, "siblings");
+  assert.deepEqual((findBlock(reordered, "grid")?.props as ColumnsProps).columns[0].map(b => b.id), ["card","first"]);
+});
+
+test("column swaps exchange exactly two complete blocks and preserve neighboring positions", () => {
+  const card = createBlock("card", "card");
+  card.children = [createBlock("image", "logo")];
+  const heading = createBlock("heading", "title");
+  const divider = createBlock("divider", "rule");
+  const link = createBlock("button", "link");
+  const a = createBlock("columns", "a");
+  const b = createBlock("columns", "b");
+  a.props = { count: 2, gap: "sm", columns: [[card, divider], [link, heading]] };
+  b.props = { count: 2, gap: "sm", columns: [[createBlock("heading", "outside")], []] };
+  const blocks = [a,b];
+  assert.deepEqual(siblingColumnBlocks(blocks, "card").map(({ block }) => block.id), ["link", "title"]);
+  assert.equal(swapColumnBlocks(blocks, "card", "rule"), blocks);
+  assert.equal(swapColumnBlocks(blocks, "card", "outside"), blocks);
+  const result = swapColumnBlocks(blocks, "card", "title");
+  const columns = (result[0].props as ColumnsProps).columns;
+  assert.deepEqual(columns.map(col => col.map(block => block.id)), [["title", "rule"], ["link", "card"]]);
+  assert.equal(columns[1][1].children?.[0].id, "logo");
+  assert.deepEqual(result[1], b);
 });
