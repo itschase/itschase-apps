@@ -377,6 +377,12 @@ export function BlockInspector({
               />
             </div>
 
+            <div className="flex items-center justify-between gap-3">
+              <Label htmlFor="blk-img-border">Show border</Label>
+              <Switch id="blk-img-border" checked={(block.props as ImageProps).showBorder !== false}
+                onCheckedChange={(showBorder) => updateProps({ showBorder })} />
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
                 <Label htmlFor="blk-img-shape">Shape</Label>

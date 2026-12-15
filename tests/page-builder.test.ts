@@ -6,6 +6,7 @@ import { createBlock, isSafeUrl, sanitizeBlocks, type ColumnsProps, type ImagePr
 import { createApplicationsSection } from "../shared/pagePresets";
 import { createCmsStore } from "../server/cmsStore";
 import { canInsertBlockAt, canReorderBlockTo, listMoveDestinations, siblingColumnBlocks, swapColumnBlocks, duplicateBlock, findBlock, flattenOutline, hasApplicationsSection, insertBlockAt, reorderBlockTo, resizeColumns } from "../src/lib/blockTree";
+import { dragEdgeVelocity } from "../src/lib/dragEdgeScroll";
 import { PageRenderer } from "../src/components/PageRenderer";
 
 test("Applications appends to the homepage draft; existing public content stays unchanged until publish", () => {
@@ -144,4 +145,37 @@ test("column swaps exchange exactly two complete blocks and preserve neighboring
   assert.deepEqual(columns.map(col => col.map(block => block.id)), [["title", "rule"], ["link", "card"]]);
   assert.equal(columns[1][1].children?.[0].id, "logo");
   assert.deepEqual(result[1], b);
+});
+
+test("drag scroll only activates at the visible canvas edges and speeds up near them", () => {
+  const rect = { top: 120, bottom: 760, left: 250, right: 950 };
+  assert.equal(dragEdgeVelocity(rect, 600, 440, 800), 0);
+  assert.equal(dragEdgeVelocity(rect, 249, 124, 800), 0);
+  assert.equal(dragEdgeVelocity(rect, 950, 755, 800), 0);
+  assert.equal(dragEdgeVelocity(rect, 550, 119, 800), 0);
+  assert.equal(dragEdgeVelocity(rect, 550, 760, 800), 0);
+  assert.ok(dragEdgeVelocity(rect, 600, 122, 800) < dragEdgeVelocity(rect, 600, 154, 800));
+  assert.ok(dragEdgeVelocity(rect, 600, 758, 800) > dragEdgeVelocity(rect, 600, 734, 800));
+  assert.ok(dragEdgeVelocity({ ...rect, bottom: 900 }, 600, 798, 800) > 0);
+  assert.equal(dragEdgeVelocity({ ...rect, top: 150, bottom: 170 }, 600, 160, 800), 0);
+});
+
+test("a borderless rounded image survives draft save and publication without changing legacy defaults", () => {
+  const cms = createCmsStore();
+  const image = createBlock("image", "rounded-logo");
+  image.props = { src: "/logo.png", alt: "Logo", aspect: "1:1", fit: "contain", shape: "rounded", showBorder: false };
+  const legacy = { ...image, id: "legacy-logo", props: { ...image.props, showBorder: undefined } };
+  const draft = cms.saveDraft("home", { blocks: [image, legacy], expectedDraftVersion: 1 });
+  const published = cms.publishPage("home", { actorId: "fixture", expectedDraftVersion: draft.draftVersion });
+  for (const blocks of [draft.draftBlocks, published.revision.blocks, cms.getPublicSite().home.blocks]) {
+    assert.equal((blocks[0].props as ImageProps).showBorder, false);
+    const html = renderToStaticMarkup(createElement(PageRenderer, { blocks: [blocks[0]] }));
+    assert.match(html, /rounded-md/);
+    assert.match(html, /overflow-hidden/);
+    assert.doesNotMatch(html, /border-border|bg-\[#0d0d10\]/);
+    const original = renderToStaticMarkup(createElement(PageRenderer, { blocks: [blocks[1]] }));
+    assert.match(original, /border-border/);
+  }
+  const invalid = { ...image, props: { ...image.props, showBorder: "false" } };
+  assert.equal((sanitizeBlocks([invalid])[0].props as ImageProps).showBorder, undefined);
 });

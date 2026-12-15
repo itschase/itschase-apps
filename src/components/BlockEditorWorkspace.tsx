@@ -63,6 +63,7 @@ import {
   updateBlock
 } from "@/lib/blockTree";
 import { cn } from "@/lib/utils";
+import { useDragEdgeScroll } from "@/lib/dragEdgeScroll";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label, Separator, Switch } from "@/components/ui/controls";
@@ -192,6 +193,8 @@ export function BlockEditorWorkspace({
 
   const [viewport, setViewport] = React.useState<"desktop" | "mobile">("desktop");
   const [previewMode, setPreviewMode] = React.useState(false);
+  const canvasRef = React.useRef<HTMLElement>(null);
+  useDragEdgeScroll(canvasRef, dragSourceId !== null && !previewMode);
   const [leftOpen, setLeftOpen] = React.useState(true);
   const [rightOpen, setRightOpen] = React.useState(true);
   const [mobileLeftOpen, setMobileLeftOpen] = React.useState(false);
@@ -1119,6 +1122,7 @@ export function BlockEditorWorkspace({
 
         {/* Center Canvas */}
         <main
+          ref={canvasRef}
           className="flex-1 overflow-y-auto bg-[#070709] p-4 sm:p-8"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
