@@ -1220,10 +1220,10 @@ export function BlockEditorWorkspace({
                           </div>
                         );
                       },
-                      wrapBlock: (block, rendered, index, parentKey) => {
+                      wrapBlock: (block, rendered, index, parentKey, { stretch, pushToBottom }) => {
                         const isSelected = selectedBlockId === block.id;
                         return (
-                          <div>
+                          <div className={cn("w-full", stretch && "flex flex-1 flex-col", pushToBottom && "mt-auto")}>
                             {dropSlot(parentKey, index, "Place here")}
                             <div
                               data-editor-block={block.id}
@@ -1233,6 +1233,7 @@ export function BlockEditorWorkspace({
                               }}
                               className={cn(
                                 "group/block relative rounded-md transition-colors",
+                                stretch && "flex flex-1 flex-col",
                                 isSelected
                                   ? "ring-1 ring-neutral-400"
                                   : "hover:ring-1 hover:ring-neutral-700"

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createBlock, isSafeUrl, sanitizeBlocks, type ColumnsProps, type ImageProps, type HeadingProps } from "../shared/cmsTypes";
+import { createBlock, isSafeUrl, sanitizeBlocks, normalizeAccentHex, type CardProps, type ColumnsProps, type ImageProps, type HeadingProps } from "../shared/cmsTypes";
 import { createApplicationsSection } from "../shared/pagePresets";
 import { createCmsStore } from "../server/cmsStore";
 import { canInsertBlockAt, canReorderBlockTo, listMoveDestinations, siblingColumnBlocks, swapColumnBlocks, duplicateBlock, findBlock, flattenOutline, hasApplicationsSection, insertBlockAt, reorderBlockTo, resizeColumns } from "../src/lib/blockTree";
@@ -178,4 +178,48 @@ test("a borderless rounded image survives draft save and publication without cha
   }
   const invalid = { ...image, props: { ...image.props, showBorder: "false" } };
   assert.equal((sanitizeBlocks([invalid])[0].props as ImageProps).showBorder, undefined);
+});
+
+test("named and custom card accents persist, validate, and change only the top border", () => {
+  const cms = createCmsStore();
+  const makeCard = (id: string, accent: string, accentColor?: string) => ({
+    ...createBlock("card", id), props: { label: id, accent, accentColor, radius: "medium" }
+  });
+  const draft = cms.saveDraft("home", { expectedDraftVersion: 1, blocks: [
+    makeCard("custom", "custom", "  #3AF "), makeCard("rose", "rose", "#112233"),
+    makeCard("legacy", "teal"), makeCard("invalid", "custom", "red"),
+    makeCard("unknown", "__proto__")
+  ] });
+  cms.publishPage("home", { actorId: "fixture", expectedDraftVersion: draft.draftVersion });
+  const [custom, rose, legacy, invalid, unknown] = cms.getPublicSite().home.blocks;
+  const html = (block: typeof custom) => renderToStaticMarkup(createElement(PageRenderer, {blocks:[block]}));
+  assert.equal((custom.props as CardProps).accentColor, "#33aaff");
+  assert.match(html(custom), /style="border-top-color:#33aaff"/);
+  assert.match(html(rose), /border-t-rose-400/);
+  assert.doesNotMatch(html(rose), /border-top-color/);
+  assert.match(html(legacy), /border-t-teal-400/);
+  assert.match(html(invalid), /border-t-neutral-600/);
+  assert.doesNotMatch(html(invalid), /border-top-color/);
+  assert.equal((unknown.props as CardProps).accent, "neutral");
+  assert.equal(normalizeAccentHex("fff"), "#ffffff");
+  assert.equal(normalizeAccentHex("#abcd"), undefined);
+  assert.equal(normalizeAccentHex("rgb(1,2,3)"), undefined);
+});
+
+test("single-card columns stretch and a trailing action gets bottom spacing without reordering content", () => {
+  const columns = createBlock("columns", "grid");
+  const card = createBlock("card", "card");
+  const first = createBlock("button", "first");
+  first.props = { label: "Inline action", href: "/about", variant: "secondary" };
+  const footer = createBlock("button", "footer");
+  footer.props = { label: "Final action", href: "/about", variant: "secondary" };
+  card.children = [first, createBlock("richtext","description"), footer];
+  columns.props = { count: 2, gap: "md", columns: [[card], [createBlock("repository","repo")]] };
+  const html = renderToStaticMarkup(createElement(PageRenderer, {blocks:[columns],isPublic:false}));
+  assert.match(html, /flex flex-1 flex-col/);
+  assert.equal((html.match(/mt-auto/g) ?? []).length, 1);
+  assert.ok(html.indexOf("Inline action") < html.indexOf("Write concise"));
+  assert.ok(html.indexOf("Write concise") < html.indexOf("Final action"));
+  const standalone = renderToStaticMarkup(createElement(PageRenderer, {blocks:[card],isPublic:false}));
+  assert.doesNotMatch(standalone, /mt-auto/);
 });

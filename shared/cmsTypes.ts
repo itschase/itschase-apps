@@ -80,9 +80,41 @@ export interface SectionProps {
   preset?: "applications" | "featured-repositories";
 }
 
+export const CARD_ACCENTS = {
+  neutral: { label: "Neutral", color: "#525252" },
+  violet: { label: "Violet", color: "#a78bfa" },
+  teal: { label: "Teal", color: "#2dd4bf" },
+  amber: { label: "Amber", color: "#fbbf24" },
+  indigo: { label: "Indigo", color: "#818cf8" },
+  blue: { label: "Blue", color: "#60a5fa" },
+  sky: { label: "Sky", color: "#38bdf8" },
+  emerald: { label: "Emerald", color: "#34d399" },
+  lime: { label: "Lime", color: "#a3e635" },
+  orange: { label: "Orange", color: "#fb923c" },
+  red: { label: "Red", color: "#f87171" },
+  rose: { label: "Rose", color: "#fb7185" },
+  pink: { label: "Pink", color: "#f472b6" }
+} as const;
+
+export type CardAccent = keyof typeof CARD_ACCENTS | "custom";
+
+export function normalizeAccentHex(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const match = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value.trim());
+  if (!match) return undefined;
+  const hex = match[1].toLowerCase();
+  return "#" + (hex.length === 3 ? hex.split("").map(char => char + char).join("") : hex);
+}
+
+export function normalizeCardAccent(value: unknown): CardAccent {
+  return typeof value === "string" && (value === "custom" || Object.hasOwn(CARD_ACCENTS, value))
+    ? value as CardAccent : "neutral";
+}
+
 export interface CardProps {
   label: string;
-  accent: "neutral" | "violet" | "teal" | "amber";
+  accent: CardAccent;
+  accentColor?: string;
   radius: "small" | "medium" | "large";
 }
 
@@ -374,9 +406,10 @@ export function sanitizeBlocks(raw: unknown, depth = 0): PageBlock[] {
       }
       case "card": {
         const label = typeof props.label === "string" ? props.label.slice(0, 80) : "Card";
-        const accent = props.accent === "violet" || props.accent === "teal" || props.accent === "amber" ? props.accent : "neutral";
+        const accent = normalizeCardAccent(props.accent);
+        const accentColor = normalizeAccentHex(props.accentColor);
         const radius = props.radius === "small" || props.radius === "large" ? props.radius : "medium";
-        out.push({ id, type, style, props: { label, accent, radius }, children: sanitizeBlocks(candidate.children, depth + 1) });
+        out.push({ id, type, style, props: { label, accent, radius, ...(accentColor ? { accentColor } : {}) }, children: sanitizeBlocks(candidate.children, depth + 1) });
         break;
       }
       case "repository":
