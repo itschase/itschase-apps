@@ -213,11 +213,62 @@ Keep OAuth secrets, bot tokens, and webhook URLs in the intended server or Worke
 ## Pages
 
 <details>
-<summary><strong>Expand Pages: drafts, previews, publishing, and revisions</strong></summary>
+<summary><strong>Expand Pages: page builder, homepage sections, GitHub cards, and publishing</strong></summary>
 
 <br>
 
-[Open Pages](https://apps.itschase.workers.dev/admin/pages) to build public site pages with content blocks and media. Edit a private draft, preview it at desktop or mobile widths, and publish when ready. Existing pages can be duplicated or archived, and saved revisions can be restored. Published pages and their public media are served from the hub; unpublished drafts and private media require owner access. The page editor does not change GitHub retention, BlockTok policy, or notifier routing.
+[![Editor: Pages](https://img.shields.io/badge/Editor-Pages-6252A0?style=for-the-badge&labelColor=24283B)](https://apps.itschase.workers.dev/admin/pages)
+[![Guide: Page Builder](https://img.shields.io/badge/Guide-Page%20Builder-176B70?style=for-the-badge&labelColor=24283B)](https://github.com/itschase/itschase-apps/blob/production/apps/PAGE-BUILDER.md)
+
+[Admin → Pages](https://apps.itschase.workers.dev/admin/pages) is the owner-only editor for the public hub. Select a page from **Pages and outline**, then select any block in the outline or canvas to open its settings. Use **Applications** for links you want to present in your own words, and **Featured Repositories** for public GitHub projects with live stats.
+
+### Homepage presets
+
+| Preset | What it adds | Make it your own |
+| :--- | :--- | :--- |
+| **Add Applications section** | A section with editable starter cards for BlockTok and Everfall Limited Watcher. | Point each card to a live site, a GitHub repo, or another destination. Replace the title, body copy, image, and button independently. |
+| **Add Featured Repositories** | A section for highlighting public GitHub repositories you select. | Enter a repo and choose what each card shows. For example, show the latest release for BlockTok and commit activity for EF Limited. |
+
+Both presets append below the existing homepage content. They neither create a new page nor replace what's already there. You can also build the same layouts one block at a time.
+
+### Elements and layout
+
+| Element | What it does | What you can change |
+| :--- | :--- | :--- |
+| **Section** | Groups related blocks into a distinct part of the page. | Outline label, width, alignment, background, and spacing. Add a Heading for a title visitors can see. |
+| **Columns** | Places cards or other blocks side by side. | One to four desktop columns and the gap between them. On mobile, stack them, use up to two columns, or keep the desktop layout. Reducing the desktop count moves affected blocks into the last remaining column. |
+| **Card** | Groups a project's title, description, image, and links in one panel. | Outline label, accent color, corner rounding, and the child blocks inside it. |
+| **Heading** | Sets the page or section title and its place in the page outline. | Text, optional eyebrow, heading level (H1–H3), and visual size. Size and heading level can be set independently. |
+| **Rich text** | Holds descriptions, notes, or instructions. | Body copy with bold, italics, inline code, bullet lists, and links. |
+| **Image** | Shows a logo, screenshot, or illustration. | Upload or reuse an image, or provide an image URL. Set alt text, caption, aspect ratio, display size, crop focus, and cover/contain fit. Choose square, rounded, softer corners, or a circle. |
+| **Button / Link** | Takes visitors to a page, app, release, or repository. | Label, destination, primary/secondary/ghost style, and whether to open in a new tab. |
+| **GitHub repository** | Shows a selected public repo with optional live GitHub details. | Repo, custom title and description, link label, and the per-card controls below. |
+| **Divider / Spacer** | Separates neighboring content with a rule or blank space. | Divider style or spacer height. |
+
+Drag a block above or below another block, or drop it into an **Add inside** area in a section, card, or column. **Move block up/down** also works without dragging. Use the inspector to adjust width, alignment, background, padding, and device visibility where applicable. Check both Desktop and Mobile before publishing.
+
+### GitHub repository cards
+
+Enter an `owner/repository` pair or paste the repository's GitHub URL. Select the card and use **Show on this card** to choose metrics independently. The canvas and Preview show those details before you publish.
+
+| Control | What visitors see when enabled |
+| :--- | :--- |
+| **Repository details** | Your choice of stars, forks, primary language, license, default branch, last push, and GitHub's combined open issues and pull requests count. |
+| **Total commits** | The exact number of commits in the default branch's history. It is not a sum across all branches. |
+| **Commits in last 30 days** | The default branch's count over a rolling 30-day window, not the previous calendar month. This switch is independent of **Total commits**. |
+| **Recent commits** | Up to five linked commits from the default branch. Hide commit messages if you only want the IDs and available dates. This list is separate from the count switches. |
+| **Show latest stable release** | A linked badge for the latest public stable release, with optional release date and attached asset count. Drafts and prereleases are excluded. |
+
+Only public repositories are supported. The cards use public GitHub data and do not need additional GitHub App permissions. Live details are briefly cached and limited to the first twelve configured cards on a page. If GitHub cannot supply an exact count, it is omitted rather than estimated; your own card copy and repository link still work.
+
+### From draft to public
+
+1. **Edit** the page or add a preset. Upload a PNG, JPEG, WebP, or GIF up to 2 MiB from an Image block, or choose an existing upload from the media library. For a logo you want to show without cropping, try **Circle** with **Contain**.
+2. **Preview** at desktop and mobile widths. Open the separate Preview to see the page without editor controls. Check link destinations, image crops, and the stats you've enabled.
+3. **Save Draft** to keep your changes private. An uploaded image stays private until a published revision references it.
+4. **Publish** to update what visitors see. **Revision history** can load a previous revision into a draft for editing or switch the live page back to it. You can also duplicate or archive existing pages.
+
+Pages edits do not change BlockTok policy, GitHub retention, or Discord notification routing.
 
 </details>
 
