@@ -129,3 +129,45 @@ test("missing stable release is distinct from unavailable, drafts, or prerelease
     assert.deepEqual((await reader(props))?.release,{state});
   }
 });
+
+
+test("independent exact counts use default branch, pagination and UTC rolling window", async () => {
+  const calls: URL[] = [];
+  const now = Date.parse("2026-12-15T04:00:00.000Z");
+  const reader = createPublicRepoReader(async (input, init) => {
+    const url = new URL(String(input));
+    calls.push(url);
+    assert.equal(new Headers(init?.headers).has("authorization"), false);
+    if (!url.pathname.endsWith("/commits")) return mockGitHub(url.href);
+    assert.equal(url.searchParams.get("sha"), "main");
+    assert.equal(url.searchParams.get("per_page"), "1");
+    if (url.searchParams.has("since")) {
+      assert.equal(url.searchParams.get("since"), "2026-11-15T04:00:00.000Z");
+      assert.equal(url.searchParams.get("until"), "2026-12-15T04:00:00.000Z");
+      return Response.json([]);
+    }
+    return Response.json([{sha:SHA}], {headers:{Link:'<https://api.github.com/repositories/42/commits?sha=main&per_page=1&page=2>; rel="next", <https://api.github.com/repositories/42/commits?sha=main&per_page=1&page=333>; rel="last"'}});
+  },()=>now);
+  const base={...DEFAULT_REPOSITORY_PROPS,repository:"itschase/BlockTok",commitLimit:0};
+  assert.deepEqual((await reader({...base,stats:["commits30Days"]}))?.stats,{commits30Days:0});
+  assert.equal(calls.length,2);
+  assert.deepEqual((await reader({...base,stats:["totalCommits"]}))?.stats,{totalCommits:333});
+  assert.equal(calls.length,3);
+  assert.deepEqual((await reader({...base,stats:["totalCommits","commits30Days"]}))?.stats,{totalCommits:333,commits30Days:0});
+  assert.equal(calls.length,3);
+});
+
+test("a single commit, an empty repo, and an unknown count are not conflated", async () => {
+  for(const [reply,expected] of [
+    [()=>Response.json([{sha:SHA}]),1],
+    [()=>Response.json({message:"Git Repository is empty."},{status:409}),0],
+    [()=>Response.json({message:"Conflict"},{status:409}),undefined],
+    [()=>Response.json([{sha:SHA}],{headers:{Link:'<https://api.github.com/repos/itschase/blocktok/commits?per_page=1&page=2>; rel="next"'}}),undefined],
+    [()=>Response.json([{sha:SHA}],{headers:{Link:'<https://example.test/commits?per_page=1&page=9000>; rel="last"'}}),undefined],
+    [()=>Response.json([{sha:SHA}],{headers:{Link:'<https://api.github.com/repos/itschase/blocktok/commits?per_page=2&page=9>; rel="last"'}}),undefined]
+  ] as const) {
+    const reader=createPublicRepoReader(async input=>String(input)===root ? mockGitHub(root) : reply());
+    const data=await reader({...DEFAULT_REPOSITORY_PROPS,repository:"itschase/blocktok",stats:["totalCommits"],commitLimit:0});
+    assert.equal(data?.stats.totalCommits,expected);
+  }
+});

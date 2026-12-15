@@ -18,7 +18,7 @@ import {
   type WidthToken
 } from "@shared/cmsTypes";
 import { cn } from "@/lib/utils";
-import { normalizeRepository, REPO_STATS, type RepositoryProps, type RepositorySnapshot } from "@shared/featuredRepos";
+import { COMMIT_COUNT_STATS, normalizeRepository, REPO_STATS, type RepositoryProps, type RepositorySnapshot } from "@shared/featuredRepos";
 import { createPublicRepoReader } from "@shared/repoReader";
 
 const PADDING_Y: Record<SpacingToken, string> = {
@@ -256,11 +256,12 @@ function RepositoryView({ id, props: p, slug, isPublic, editing }: {
       let data = r?.ok ? (await r.json().catch(()=>null) as {snapshot?:RepositorySnapshot|null} | null)?.snapshot ?? null : null;
       // Do not use fallback to override a denied/removed published card or a signed-out editor.
       const canFallback = r?.ok || (r && r.status >= 500);
-      if (canFallback && (!data || (selected.commitLimit > 0 && data.commits === null)
+      if (canFallback && (!data || COMMIT_COUNT_STATS.some(key => selected.stats.includes(key) && data?.stats[key] === undefined) || (selected.commitLimit > 0 && data.commits === null)
           || (selected.showRelease && (!data.release || data.release.state === "unavailable")))) {
         const direct = await readBrowserRepo(selected);
         if (direct) data = data ? {
           ...data,
+          stats: {...direct.stats,...data.stats},
           commits: data.commits ?? direct.commits,
           ...(direct.release && (!data.release || data.release.state === "unavailable") ? {release:direct.release} : {})
         } : direct;
@@ -271,6 +272,7 @@ function RepositoryView({ id, props: p, slug, isPublic, editing }: {
     // The endpoint and settings signature include every data selection; title/body changes need no fetch.
   }, [endpoint, isPublic, editing, String(preview)]);
   const data = endpoint && result?.url === endpoint ? result.data : null;
+  const countsMissing = COMMIT_COUNT_STATS.some(key => p.stats.includes(key) && data?.stats[key] === undefined);
   if (!name && !editing && !p.title) return null;
   return (
     <article className="min-w-0 space-y-3 break-words">
@@ -315,7 +317,7 @@ function RepositoryView({ id, props: p, slug, isPublic, editing }: {
         <p className="text-xs text-muted-foreground">This repository has no stable release yet.</p>}
       {editing && endpoint && result?.url !== endpoint &&
         <p role="status" className="text-xs text-muted-foreground">Loading GitHub details…</p>}
-      {endpoint && result?.url === endpoint && (!data || (p.commitLimit > 0 && data.commits === null) || (p.showRelease && data.release?.state === "unavailable")) &&
+      {endpoint && result?.url === endpoint && (!data || countsMissing || (p.commitLimit > 0 && data.commits === null) || (p.showRelease && data.release?.state === "unavailable")) &&
         <p role="status" className="text-xs text-muted-foreground">Some GitHub details are temporarily unavailable. Check that the repository is public and the name is correct.</p>}
       {editing && name && !endpoint && <p className="text-xs text-muted-foreground">Select stats, commits, or a release in the inspector to show them here.</p>}
       {editing && p.repository && !name && <p className="text-xs text-muted-foreground">Enter a public GitHub repository to load its details.</p>}
