@@ -2,6 +2,9 @@ import * as React from "react";
 import { Upload } from "lucide-react";
 import {
   isSafeUrl,
+  CARD_ACCENTS,
+  normalizeCardAccent,
+  normalizeAccentHex,
   type AlignToken,
   type BackgroundToken,
   type ButtonProps,
@@ -30,6 +33,51 @@ import {
   SelectTrigger,
   SelectValue
 } from "@/components/ui/select";
+
+function CustomAccentPicker({ color, onChange }: { color: string; onChange: (color: string) => void }) {
+  const [text, setText] = React.useState<string | null>(null);
+  const normalized = text === null ? color : normalizeAccentHex(text);
+  return (
+    <div className="space-y-2 rounded-md border border-border p-3">
+      <div className="flex items-end gap-3">
+        <div className="space-y-1">
+          <Label htmlFor="blk-card-color-picker">Picker</Label>
+          <input
+            id="blk-card-color-picker" type="color" value={color}
+            className="block h-9 w-12 cursor-pointer rounded-md border border-input bg-background p-1 focus-visible:ring-2"
+            onChange={event => {
+              const next = normalizeAccentHex(event.target.value);
+              if (next && next !== color) onChange(next);
+              setText(null);
+            }}
+          />
+        </div>
+        <div className="min-w-0 flex-1 space-y-1">
+          <Label htmlFor="blk-card-color-hex">Hex color</Label>
+          <Input
+            id="blk-card-color-hex" value={text ?? color} maxLength={16} className="font-mono"
+            spellCheck={false} autoComplete="off" placeholder="#4f9cf9" aria-invalid={!normalized}
+            aria-describedby="blk-card-color-help"
+            onChange={event => setText(event.target.value)}
+            onBlur={() => {
+              if (!normalized) return;
+              if (normalized !== color) onChange(normalized);
+              setText(null);
+            }}
+            onKeyDown={event => {
+              if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
+              if (event.key === "Escape") setText(null);
+            }}
+          />
+        </div>
+      </div>
+      <p id="blk-card-color-help" className="text-xs text-muted-foreground" aria-live="polite">
+        {normalized ? "Enter a hex color or open the picker. Only the top accent changes."
+          : "Use a hex color like #4f9cf9. The last valid color is still applied."}
+      </p>
+    </div>
+  );
+}
 
 export function BlockInspector({
   block,
@@ -115,7 +163,11 @@ export function BlockInspector({
           </div>
         )}
 
-        {block.type === "card" && (
+        {block.type === "card" && (() => {
+          const card = block.props as CardProps;
+          const accent = normalizeCardAccent(card.accent);
+          const customColor = normalizeAccentHex(card.accentColor);
+          return (
           <>
             <div className="space-y-2">
               <Label htmlFor="blk-card-label">Card label (outline only)</Label>
@@ -124,13 +176,21 @@ export function BlockInspector({
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
                 <Label htmlFor="blk-card-accent">Accent</Label>
-                <Select value={(block.props as CardProps).accent} onValueChange={(v) => updateProps({ accent: v })}>
+                <Select value={accent} onValueChange={value => {
+                  const next = normalizeCardAccent(value);
+                  updateProps({ accent: next, ...(next === "custom" ? { accentColor: customColor ?? (accent === "custom" ? CARD_ACCENTS.blue.color : CARD_ACCENTS[accent].color) } : {}) });
+                }}>
                   <SelectTrigger id="blk-card-accent"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="neutral">Neutral</SelectItem>
-                    <SelectItem value="violet">Violet</SelectItem>
-                    <SelectItem value="teal">Teal</SelectItem>
-                    <SelectItem value="amber">Amber</SelectItem>
+                    {Object.entries(CARD_ACCENTS).map(([key, option]) => (
+                      <SelectItem key={key} value={key}>
+                        <span className="inline-flex items-center gap-2">
+                          <span aria-hidden="true" className="size-3 shrink-0 rounded-full border border-white/20" style={{ backgroundColor: option.color }} />
+                          {option.label}
+                        </span>
+                      </SelectItem>
+                    ))}
+                    <SelectItem value="custom">Custom</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -146,9 +206,12 @@ export function BlockInspector({
                 </Select>
               </div>
             </div>
+            {accent === "custom" && <CustomAccentPicker key={block.id} color={customColor ?? CARD_ACCENTS.neutral.color}
+              onChange={accentColor => updateProps({ accentColor })} />}
             <p className="text-[11px] text-muted-foreground">Add headings, body copy, images, and links inside the card from the canvas.</p>
           </>
-        )}
+          );
+        })()}
 
         {block.type === "repository" && (() => {
           const p = block.props as RepositoryProps;

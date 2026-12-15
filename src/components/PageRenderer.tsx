@@ -7,6 +7,8 @@ import {
   type BackgroundToken,
   type ButtonProps,
   type CardProps,
+  normalizeCardAccent,
+  normalizeAccentHex,
   type ColumnsProps,
   type DividerProps,
   type HeadingProps,
@@ -78,7 +80,11 @@ const SPACER_CLASS: Record<SpacerProps["size"], string> = {
 
 const DESKTOP_COLS = { 1: "md:grid-cols-1", 2: "md:grid-cols-2", 3: "md:grid-cols-3", 4: "md:grid-cols-4" };
 const GRID_COLS = { 1: "grid-cols-1", 2: "grid-cols-2", 3: "grid-cols-3", 4: "grid-cols-4" };
-const CARD_ACCENT = { neutral: "border-t-neutral-600", violet: "border-t-violet-400", teal: "border-t-teal-400", amber: "border-t-amber-400" };
+const CARD_ACCENT = {
+  neutral: "border-t-neutral-600", violet: "border-t-violet-400", teal: "border-t-teal-400", amber: "border-t-amber-400",
+  indigo: "border-t-indigo-400", blue: "border-t-blue-400", sky: "border-t-sky-400", emerald: "border-t-emerald-400",
+  lime: "border-t-lime-400", orange: "border-t-orange-400", red: "border-t-red-400", rose: "border-t-rose-400", pink: "border-t-pink-400"
+};
 const CARD_RADIUS = { small: "rounded-md", medium: "rounded-xl", large: "rounded-2xl" };
 const HEADING_SIZE = {
   small: "text-base sm:text-lg", medium: "text-xl sm:text-2xl",
@@ -234,8 +240,8 @@ const readBrowserRepo = createPublicRepoReader((input, init) => fetch(input, {
   mode: "cors", credentials: "omit", referrerPolicy: "no-referrer"
 }));
 
-function RepositoryView({ id, props: p, slug, isPublic, editing }: {
-  id: string; props: RepositoryProps; slug?: string; isPublic: boolean; editing: boolean;
+function RepositoryView({ id, props: p, slug, isPublic, editing, stretch }: {
+  id: string; props: RepositoryProps; slug?: string; isPublic: boolean; editing: boolean; stretch: boolean;
 }) {
   const name = normalizeRepository(p.repository);
   const href = name ? "https://github.com/" + name : "";
@@ -277,7 +283,7 @@ function RepositoryView({ id, props: p, slug, isPublic, editing }: {
   const countsMissing = COMMIT_COUNT_STATS.some(key => p.stats.includes(key) && data?.stats[key] === undefined);
   if (!name && !editing && !p.title) return null;
   return (
-    <article className="min-w-0 space-y-3 break-words">
+    <article className={cn("min-w-0 break-words", stretch ? "flex flex-1 flex-col gap-3" : "space-y-3")}>
       {name && <p className="text-xs text-muted-foreground">{name}</p>}
       <h3 className="text-lg font-semibold text-foreground">{p.title || name.split("/")[1] || "Select a GitHub repository"}</h3>
       {p.body && <RichTextBody text={p.body} />}
@@ -323,9 +329,13 @@ function RepositoryView({ id, props: p, slug, isPublic, editing }: {
         <p role="status" className="text-xs text-muted-foreground">Some GitHub details are temporarily unavailable. Check that the repository is public and the name is correct.</p>}
       {editing && name && !endpoint && <p className="text-xs text-muted-foreground">Select stats, commits, or a release in the inspector to show them here.</p>}
       {editing && p.repository && !name && <p className="text-xs text-muted-foreground">Enter a public GitHub repository to load its details.</p>}
-      {href && p.linkLabel && (editing
-        ? <span className="text-sm font-medium">{p.linkLabel}</span>
-        : <a href={href} className="inline-flex rounded-md border border-border px-3 py-2 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">{p.linkLabel}</a>)}
+      {href && p.linkLabel && (
+        <div className={stretch ? "mt-auto pt-1" : undefined}>
+          {editing
+            ? <span className="inline-flex rounded-md border border-border px-3 py-2 text-sm font-medium">{p.linkLabel}</span>
+            : <a href={href} className="inline-flex rounded-md border border-border px-3 py-2 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">{p.linkLabel}</a>}
+        </div>
+      )}
     </article>
   );
 }
@@ -339,7 +349,7 @@ export interface EditorBlockContext {
   onFinishInlineEdit: () => void;
   onChangeInlineText: (id: string, nextText: string) => void;
   renderDropZone?: (parentId: string | null, colIndex?: number) => React.ReactNode;
-  wrapBlock?: (block: PageBlock, rendered: React.ReactNode, index: number, parentId: string | null) => React.ReactNode;
+  wrapBlock?: (block: PageBlock, rendered: React.ReactNode, index: number, parentId: string | null, layout: { stretch: boolean; pushToBottom: boolean }) => React.ReactNode;
 }
 
 export function PageRenderer({
@@ -357,9 +367,10 @@ export function PageRenderer({
   onNavigate?: (href: string) => void;
   editor?: EditorBlockContext;
 }) {
-  const renderBlockList = (list: PageBlock[], parentId: string | null): React.ReactNode => {
+  const renderBlockList = (list: PageBlock[], parentId: string | null, stretch = false, footerIndex = -1): React.ReactNode => {
     return list.map((block, index) => {
       const s = block.style;
+      const pushToBottom = index === footerIndex;
       if (isPublic && block.type === "repository" && !normalizeRepository((block.props as RepositoryProps).repository) && !(block.props as RepositoryProps).title) return null;
       const isHiddenOnMobile = Boolean(s.hideOnMobile);
       const isHiddenOnDesktop = Boolean(s.hideOnDesktop);
@@ -375,8 +386,11 @@ export function PageRenderer({
             ? (viewport === "mobile" ? isHiddenOnMobile : isHiddenOnDesktop) ? "hidden" : ""
             : isHiddenOnMobile && isHiddenOnDesktop
               ? "hidden"
-              : cn(isHiddenOnMobile && "hidden md:block", isHiddenOnDesktop && "md:hidden");
+              : cn(isHiddenOnMobile && (stretch ? "hidden md:flex" : "hidden md:block"), isHiddenOnDesktop && "md:hidden");
 
+      const card = block.type === "card" ? block.props as CardProps : null;
+      const accent = card ? normalizeCardAccent(card.accent) : "neutral";
+      const accentColor = accent === "custom" ? normalizeAccentHex(card?.accentColor) : undefined;
       const wrapperClass = cn(
         "w-full min-w-0",
         WIDTH_CLASS[s.width],
@@ -384,8 +398,10 @@ export function PageRenderer({
         PADDING_X[s.paddingX],
         MARGIN_Y[s.marginY],
         BG_CLASS[s.background],
-        block.type === "card" && "h-full border border-border border-t-2",
-        block.type === "card" && CARD_ACCENT[(block.props as CardProps).accent],
+        block.type === "card" && "border border-border border-t-2",
+        stretch && "flex flex-1 flex-col",
+        pushToBottom && !editor && "mt-auto",
+        card && CARD_ACCENT[accent === "custom" ? "neutral" : accent],
         block.type === "card" && CARD_RADIUS[(block.props as CardProps).radius],
         s.align === "center" ? "mx-auto" : s.align === "right" ? "ml-auto" : "",
         visibilityClass
@@ -412,16 +428,21 @@ export function PageRenderer({
           break;
         }
         case "card": {
+          const children = block.children ?? [];
+          let footer = children.length;
+          if (stretch) {
+            while (footer > 0 && children[footer - 1].type === "button") footer--;
+          }
           inner = (
-            <article className={cn("min-w-0 space-y-2", ALIGN_CLASS[s.align])}>
-              {renderBlockList(block.children ?? [], block.id)}
+            <article className={cn("min-w-0", stretch ? "flex w-full flex-1 flex-col gap-2" : "space-y-2", ALIGN_CLASS[s.align])}>
+              {renderBlockList(children, block.id, false, footer < children.length ? footer : -1)}
               {editor?.renderDropZone?.(block.id)}
             </article>
           );
           break;
         }
         case "repository":
-          inner = <RepositoryView id={block.id} props={block.props as RepositoryProps} slug={pageSlug} isPublic={isPublic} editing={Boolean(editor)} />;
+          inner = <RepositoryView id={block.id} props={block.props as RepositoryProps} slug={pageSlug} isPublic={isPublic} editing={Boolean(editor)} stretch={stretch} />;
           break;
         case "heading": {
           const p = block.props as HeadingProps;
@@ -585,18 +606,21 @@ export function PageRenderer({
             : GRID_COLS[viewport === "mobile" ? mobile : p.count];
           inner = (
             <div className={cn("grid w-full items-stretch", colClass, gapClass)}>
-              {p.columns.map((colBlocks, colIdx) => (
-                <div key={colIdx} className="min-w-0 space-y-2">
-                  {colBlocks.length > 0 ? (
-                    renderBlockList(colBlocks, `${block.id}:col:${colIdx}`)
-                  ) : editor ? (
-                    <div className="rounded border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
-                      Column {colIdx + 1}
-                    </div>
-                  ) : null}
-                  {editor?.renderDropZone?.(block.id, colIdx)}
-                </div>
-              ))}
+              {p.columns.map((colBlocks, colIdx) => {
+                const equalHeight = colBlocks.length === 1 && (colBlocks[0].type === "card" || colBlocks[0].type === "repository");
+                return (
+                  <div key={colIdx} className={cn("min-w-0", equalHeight ? "flex flex-col gap-2" : "space-y-2")}>
+                    {colBlocks.length > 0 ? (
+                      renderBlockList(colBlocks, block.id + ":col:" + colIdx, equalHeight)
+                    ) : editor ? (
+                      <div className="rounded border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
+                        Column {colIdx + 1}
+                      </div>
+                    ) : null}
+                    {editor?.renderDropZone?.(block.id, colIdx)}
+                  </div>
+                );
+              })}
             </div>
           );
           break;
@@ -616,11 +640,11 @@ export function PageRenderer({
         }
       }
 
-      const content = <div className={wrapperClass}>{inner}</div>;
+      const content = <div className={wrapperClass} style={accentColor ? { borderTopColor: accentColor } : undefined}>{inner}</div>;
       if (editor?.wrapBlock) {
         return (
           <React.Fragment key={block.id}>
-            {editor.wrapBlock(block, content, index, parentId)}
+            {editor.wrapBlock(block, content, index, parentId, { stretch, pushToBottom })}
           </React.Fragment>
         );
       }

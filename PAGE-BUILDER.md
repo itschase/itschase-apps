@@ -9,7 +9,7 @@ In Admin → Pages, select the homepage. Open **Pages and outline** if the sideb
 | Section | Outline label, width, alignment, background and spacing |
 | Heading | Eyebrow, title, heading level and visual size; level remains independent of size |
 | Columns | 1–4 desktop columns, spacing, and mobile stack, up-to-two or same-as-desktop layout |
-| Card | Outline label, accent and corners; add or reorder headings, rich text, images and links inside |
+| Card | Outline label, accent and corners. Choose a preset top accent or select **Custom** for a color picker and hex entry; add or reorder headings, rich text, images and links inside |
 | Image | Upload or reuse private media, URL, alt text, caption, aspect, fit, crop focus, display size, shape, and an independent Show border switch |
 | Button / Link | Label, destination, style and whether to open an external link in a new tab |
 
@@ -33,3 +33,5 @@ Choose **Add Featured Repositories** on the homepage or add an individual **GitH
 - Show zero to five recent commits from the default branch. Optionally hide commit subjects while keeping short commit IDs, dates and links.
 - Selected stats appear directly on the canvas and in Preview without publishing the draft. The latest public stable release badge is optional, as are its publication date and attached asset count. A public visitor's API request can resolve only repo cards in the page's current published revision. Live details are capped at the first twelve configured cards on a page. Private repos are not fetched with credentials or supported.
 - GitHub details are cached briefly. If the Worker is unable to read selected public data, the browser can read those same public GitHub endpoints without cookies, credentials, or a referrer. When GitHub is unavailable or rate-limited, the card keeps its authored text and GitHub link instead of displaying invented statistics.
+
+Cards and GitHub repository blocks fill the row when each occupies its own column. Put Button / Link blocks last inside a card to keep its calls to action along the bottom. Repository buttons anchor there automatically. On mobile, stacked cards still size to their own content.
