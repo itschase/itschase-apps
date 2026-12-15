@@ -245,7 +245,7 @@ Both presets append below the existing homepage content. They neither create a n
 | **GitHub repository** | Shows a selected public repo with optional live GitHub details. | Repo, custom title and description, link label, and the per-card controls below. |
 | **Divider / Spacer** | Separates neighboring content with a rule or blank space. | Divider style or spacer height. |
 
-Drag a block above or below another block, or drop it into an **Add inside** area in a section, card, or column. **Move block up/down** also works without dragging. Use the inspector to adjust width, alignment, background, padding, and device visibility where applicable. Check both Desktop and Mobile before publishing.
+Drag the grip to a **Place here** slot to reorder a block within its current container. Use a labeled **Move inside** or **Move into column** target to change containers. To move without dragging, click the grip or choose **Move block…** in the inspector. Choose **Swap with** to exchange two blocks in different columns of the same grid in one step. **Move block up/down** still reorders within the current container. Use the inspector to adjust width, alignment, background, padding, and device visibility where applicable. Check both Desktop and Mobile before publishing.
 
 ### GitHub repository cards
 
