@@ -13,9 +13,9 @@ import {
   DialogTitle
 } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { RELEASE_TAG, type Channels } from "@shared/blockTokConfig";
+import { RELEASE_TAG, type Channels } from "../shared/config";
 import { toast } from "sonner";
-import { VersionChecks } from "@/components/VersionChecks";
+import { VersionChecks } from "./VersionChecks";
 
 const PAIR_REGEX = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7}):(0|[1-9]\d{0,7})$/;
 

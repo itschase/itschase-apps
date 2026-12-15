@@ -6,7 +6,7 @@ Reports contain software versions and ordered tuples of relative time in millise
 
 Anyone can submit an opted-in report without credentials. Intake is limited using the Cloudflare edge IP for abuse prevention, with no IP field in stored reports. The separate review key can read the inbox using HTTP Basic with username `reviewer` or an Authorization bearer header. Store it outside the repository. Use HTTPS. Do not log report payloads or authentication headers.
 
-The Worker uses a dedicated KV namespace bound as `REPORTS`, a rate limiter bound as `REPORT_LIMIT` (six requests per 60 seconds per edge IP), and the `REVIEW_KEY` secret. Run the offline tests with `node --test worker.test.mjs blocktok-v3.test.mjs`.
+The Worker uses a dedicated KV namespace bound as `REPORTS`, a rate limiter bound as `REPORT_LIMIT` (six requests per 60 seconds per edge IP), and the `REVIEW_KEY` secret. Run the offline tests with `node --test worker.test.mjs blocktok/tests/v3.test.mjs`.
 
 ## Private GitHub tickets
 
@@ -52,7 +52,7 @@ Automatic session intake (`POST` and `PATCH /api/blocktok/v1/session`) requires 
 
 ### Deploying the receiver
 
-Use `runtime.mjs` as the Worker entry point and upload `worker.mjs`, `blocktok-delivery.mjs`, and `blocktok-public-fields.mjs` alongside it. Preserve existing bindings, configuration, secrets, and the exact `BLOCKTOK_AUTO_LOG_BUILDS` value. Bind `BLOCKTOK_REPORT_PUBLISHER` to `BlockTokReportPublisher` in the same Worker. Provision that class with SQLite storage when first deploying it. Later versions must keep the binding and its namespace.
+Use `runtime.mjs` as the Worker entry point and include `worker.mjs` plus the modules under `blocktok/runtime/`, preserving their paths. Preserve existing bindings, configuration, secrets, and the exact `BLOCKTOK_AUTO_LOG_BUILDS` value. Bind `BLOCKTOK_REPORT_PUBLISHER` to `BlockTokReportPublisher` in the same Worker. Provision that class with SQLite storage when first deploying it. Later versions must keep the binding and its namespace.
 
 `GET /api/blocktok/v3/diagnostics` shows schema and binding readiness without writing a report. Verify that the legacy v1 policy and validation still work before the client release. Use a real flagged Send to verify that its full accepted batch appears in GitHub, then verify a separately opted-in automatic append on an eligible build. An HTTP connection or the readiness response only checks the receiver itself.
 

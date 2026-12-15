@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker from "./worker.mjs";
-import { BlockTokDelivery } from "./blocktok-delivery.mjs";
+import worker from "../runtime/receiver.mjs";
+import { BlockTokDelivery } from "../runtime/delivery.mjs";
 
 const endpoint = "https://example.test/api/blocktok/v3/diagnostics";
 const empty = { status: "not_visible" };

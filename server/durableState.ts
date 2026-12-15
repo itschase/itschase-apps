@@ -1,5 +1,5 @@
-import { migratedPolicy, registerVerifiedTestBuild, validWrite, type PolicyState } from "../shared/blockTokConfig";
-import { createSampleTable, expireSamples, getSamplePage, nextSampleExpiry, putSample, SAMPLE_RETENTION_MS, type SampleSql } from "./blockTokSamples";
+import { migratedPolicy, registerVerifiedTestBuild, validWrite, type PolicyState } from "../blocktok/shared/config";
+import { createSampleTable, expireSamples, getSamplePage, nextSampleExpiry, putSample, SAMPLE_RETENTION_MS, type SampleSql } from "../blocktok/server/samples";
 import type { AuthStore } from "../server";
 import { createCmsStore, CmsConflictError, CmsNotFoundError, CmsValidationError, type CmsStore, type MediaAsset } from "./cmsStore";
 import { createOAuthState, consumeOAuthState, createSession, getSession, type PendingStateEntry, type SessionEntry } from "./oauthHelpers";

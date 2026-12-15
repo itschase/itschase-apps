@@ -10,7 +10,7 @@ import { BlockEditorWorkspace } from "@/components/BlockEditorWorkspace";
 import { GitHubManagement } from "@/components/GitHubManagement";
 import { DiscordConsole } from "@/components/DiscordConsole";
 import { BuildNotifiers } from "@/components/BuildNotifiers";
-import { BlockTokConsole } from "@/components/BlockTokConsole";
+import { BlockTokConsole } from "../blocktok/ui/BlockTokConsole";
 
 export function App() {
   const [pathname, setPathname] = React.useState<string>(() => window.location.pathname || "/");

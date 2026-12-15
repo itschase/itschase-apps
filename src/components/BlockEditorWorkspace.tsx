@@ -7,6 +7,8 @@ import {
   ArrowLeft,
   ArrowUp,
   Columns2,
+  LayoutGrid,
+  GitBranch,
   Copy,
   Eye,
   FilePlus2,
@@ -41,11 +43,15 @@ import {
   type PageDocument,
   type PageRevision
 } from "@shared/cmsTypes";
+import { createApplicationsSection, createFeaturedRepositoriesSection } from "@shared/pagePresets";
 import { api, ApiError } from "@/lib/api";
 import {
+  canInsertBlockAt,
   duplicateBlock,
   findBlock,
   flattenOutline,
+  hasApplicationsSection,
+  hasSectionPreset,
   insertBlockAt,
   moveBlock,
   removeBlock,
@@ -73,6 +79,8 @@ import { toast } from "sonner";
 
 const BLOCK_CATALOG: Array<{ type: BlockType; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { type: "section", label: "Section", icon: Layers },
+  { type: "card", label: "Card", icon: LayoutGrid },
+  { type: "repository", label: "GitHub repository", icon: GitBranch },
   { type: "heading", label: "Heading", icon: Heading },
   { type: "richtext", label: "Rich text", icon: Type },
   { type: "image", label: "Image", icon: ImageIcon },
@@ -501,6 +509,10 @@ export function BlockEditorWorkspace({
 
   const insertBlock = (type: BlockType, parentKey: string | null = null, index?: number) => {
     const blk = createBlock(type);
+    if (!draft || !canInsertBlockAt(draft.blocks, blk, parentKey)) {
+      toast.error("This location is full or nested too deeply.");
+      return;
+    }
     applyDraftChange((prev) => ({
       ...prev,
       blocks: insertBlockAt(prev.blocks, blk, parentKey, index)
@@ -593,6 +605,34 @@ export function BlockEditorWorkspace({
           <h2 className="text-xs font-semibold text-neutral-300">Outline</h2>
           <InsertBlockButton compact label="Add" onInsert={(type) => insertBlock(type, null)} />
         </div>
+        {activePage?.isHome && draft && !hasApplicationsSection(draft.blocks) && (
+            <Button type="button" size="sm" variant="outline" className="mt-2 w-full justify-start" onClick={() => {
+              const section = createApplicationsSection();
+              if (!canInsertBlockAt(draft.blocks, section, null)) {
+                toast.error("The homepage has no room for another section.");
+                return;
+              }
+              applyDraftChange((prev) => ({ ...prev, blocks: [...prev.blocks, section] }));
+              setSelectedBlockId(section.id);
+              toast.success("Applications appended. Save Draft keeps it private.");
+            }}>
+              <LayoutGrid className="h-3.5 w-3.5" /> Add Applications section
+            </Button>
+        )}
+        {activePage?.isHome && draft && !hasSectionPreset(draft.blocks, "featured-repositories") && (
+          <Button type="button" size="sm" variant="outline" className="mt-2 w-full justify-start" onClick={() => {
+            const section = createFeaturedRepositoriesSection();
+            if (!canInsertBlockAt(draft.blocks, section, null)) {
+              toast.error("The homepage has no room for another section.");
+              return;
+            }
+            applyDraftChange((prev) => ({ ...prev, blocks: [...prev.blocks, section] }));
+            setSelectedBlockId(section.id);
+            toast.success("Featured Repositories appended. Choose what to show on each card.");
+          }}>
+            <GitBranch className="h-3.5 w-3.5" /> Add Featured Repositories
+          </Button>
+        )}
         {outlineItems.length === 0 ? (
           <p className="mt-3 text-xs text-muted-foreground">No blocks on this page.</p>
         ) : (
@@ -1087,7 +1127,22 @@ export function BlockEditorWorkspace({
                         const targetKey =
                           colIdx !== undefined ? `${parentId}:col:${colIdx}` : parentId;
                         return (
-                          <div className="mt-2 flex justify-center">
+                          <div
+                            className={cn("mt-2 flex flex-wrap justify-center gap-2 rounded px-1", dragSourceId && "border border-dashed border-neutral-500")}
+                            onDragOver={(e) => {
+                              if (dragSourceId) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "move"; }
+                            }}
+                            onDrop={(e) => {
+                              if (!dragSourceId) return;
+                              e.preventDefault();
+                              e.stopPropagation();
+                              applyDraftChange((prev) => ({
+                                ...prev,
+                                blocks: reorderBlockTo(prev.blocks, dragSourceId, targetKey, Number.POSITIVE_INFINITY)
+                              }));
+                              setDragSourceId(null);
+                            }}>
+                            {dragSourceId && <span className="self-center text-xs text-muted-foreground">Drop inside</span>}
                             <InsertBlockButton
                               compact
                               label="Add inside"
@@ -1100,23 +1155,18 @@ export function BlockEditorWorkspace({
                         const isSelected = selectedBlockId === block.id;
                         return (
                           <div
-                            draggable
-                            onDragStart={(e) => {
-                              e.stopPropagation();
-                              setDragSourceId(block.id);
-                              e.dataTransfer.effectAllowed = "move";
-                            }}
                             onDragOver={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
+                              if (dragSourceId) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "move"; }
                             }}
                             onDrop={(e) => {
                               e.preventDefault();
                               e.stopPropagation();
                               if (!dragSourceId || dragSourceId === block.id) return;
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const target = index + (e.clientY > rect.top + rect.height / 2 ? 1 : 0);
                               applyDraftChange((prev) => ({
                                 ...prev,
-                                blocks: reorderBlockTo(prev.blocks, dragSourceId, parentKey, index)
+                                blocks: reorderBlockTo(prev.blocks, dragSourceId, parentKey, target)
                               }));
                               setDragSourceId(null);
                             }}
@@ -1126,6 +1176,7 @@ export function BlockEditorWorkspace({
                             }}
                             className={cn(
                               "group relative rounded-md transition-colors",
+                            block.type === "card" && "h-full",
                               isSelected
                                 ? "ring-1 ring-neutral-400"
                                 : "hover:ring-1 hover:ring-neutral-700"
@@ -1135,11 +1186,19 @@ export function BlockEditorWorkspace({
                             <div
                               className={cn(
                                 "absolute -top-3.5 right-2 z-10 flex items-center gap-0.5 rounded border border-border bg-card px-1 py-0.5 shadow-lg transition-opacity",
-                                isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                                isSelected ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
                               )}
                             >
                               <span
-                                title="Drag to reorder"
+                                title="Drag to reorder. Use Move up or Move down with a keyboard."
+                                draggable
+                                onDragStart={(e) => {
+                                  e.stopPropagation();
+                                  e.dataTransfer.setData("text/plain", block.id);
+                                  e.dataTransfer.effectAllowed = "move";
+                                  setDragSourceId(block.id);
+                                }}
+                                onDragEnd={() => setDragSourceId(null)}
                                 className="cursor-grab px-1 text-muted-foreground hover:text-foreground"
                               >
                                 <GripVertical className="h-3 w-3" />

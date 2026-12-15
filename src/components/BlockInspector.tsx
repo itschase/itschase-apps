@@ -5,6 +5,7 @@ import {
   type AlignToken,
   type BackgroundToken,
   type ButtonProps,
+  type CardProps,
   type ColumnsProps,
   type DividerProps,
   type HeadingProps,
@@ -16,7 +17,9 @@ import {
   type SpacingToken,
   type WidthToken
 } from "@shared/cmsTypes";
-import { api } from "@/lib/api";
+import { normalizeRepository, REPO_STATS, type RepositoryProps } from "@shared/featuredRepos";
+import { resizeColumns } from "@/lib/blockTree";
+import { api, type MediaAssetMeta } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { Label, Separator, Switch } from "@/components/ui/controls";
@@ -38,6 +41,12 @@ export function BlockInspector({
   const [uploading, setUploading] = React.useState(false);
   const [uploadError, setUploadError] = React.useState<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [media, setMedia] = React.useState<MediaAssetMeta[] | null>(null);
+  const [showMedia, setShowMedia] = React.useState(false);
+  const [loadingMedia, setLoadingMedia] = React.useState(false);
+  const [mediaSearch, setMediaSearch] = React.useState("");
+  const [mediaError, setMediaError] = React.useState<string | null>(null);
+  React.useEffect(() => { setShowMedia(false); setMediaSearch(""); setUploadError(null); }, [block?.id]);
 
   if (!block) {
     return (
@@ -79,6 +88,7 @@ export function BlockInspector({
         mimeType: file.type,
         base64
       });
+      setMedia((items) => items ? [res.asset, ...items] : items);
       updateProps({ src: res.previewUrl, assetId: res.asset.id, alt: (block.props as ImageProps).alt || file.name });
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Upload failed.");
@@ -105,6 +115,93 @@ export function BlockInspector({
           </div>
         )}
 
+        {block.type === "card" && (
+          <>
+            <div className="space-y-2">
+              <Label htmlFor="blk-card-label">Card label (outline only)</Label>
+              <Input id="blk-card-label" maxLength={80} value={(block.props as CardProps).label} onChange={(e) => updateProps({ label: e.target.value })} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <Label htmlFor="blk-card-accent">Accent</Label>
+                <Select value={(block.props as CardProps).accent} onValueChange={(v) => updateProps({ accent: v })}>
+                  <SelectTrigger id="blk-card-accent"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="neutral">Neutral</SelectItem>
+                    <SelectItem value="violet">Violet</SelectItem>
+                    <SelectItem value="teal">Teal</SelectItem>
+                    <SelectItem value="amber">Amber</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="blk-card-radius">Corners</Label>
+                <Select value={(block.props as CardProps).radius} onValueChange={(v) => updateProps({ radius: v })}>
+                  <SelectTrigger id="blk-card-radius"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="small">Small</SelectItem>
+                    <SelectItem value="medium">Medium</SelectItem>
+                    <SelectItem value="large">Large</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <p className="text-[11px] text-muted-foreground">Add headings, body copy, images, and links inside the card from the canvas.</p>
+          </>
+        )}
+
+        {block.type === "repository" && (() => {
+          const p = block.props as RepositoryProps;
+          return <div className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="blk-repo-id">Public GitHub repository</Label>
+              <Input id="blk-repo-id" placeholder="owner/repository or GitHub URL" maxLength={300}
+                value={p.repository} onChange={e => updateProps({repository:e.target.value})}
+                onBlur={e=>{const key=normalizeRepository(e.target.value);if(key && key!==e.target.value)updateProps({repository:key});}} />
+              {p.repository && !normalizeRepository(p.repository) && <p className="text-xs text-red-400">Enter owner/repository or its GitHub URL.</p>}
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="blk-repo-title">Card title (optional)</Label>
+              <Input id="blk-repo-title" maxLength={100} value={p.title} onChange={e=>updateProps({title:e.target.value})} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="blk-repo-body">Description (optional)</Label>
+              <Textarea id="blk-repo-body" rows={3} maxLength={3000} value={p.body} onChange={e=>updateProps({body:e.target.value})} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="blk-repo-link">Link label (blank hides button)</Label>
+              <Input id="blk-repo-link" maxLength={80} value={p.linkLabel} onChange={e=>updateProps({linkLabel:e.target.value})} />
+            </div>
+            <fieldset className="space-y-2">
+              <legend className="mb-1 text-xs font-medium">Show on this card</legend>
+              {REPO_STATS.map(([key, label]) => <div key={key} className="flex items-center justify-between gap-3">
+                <Label htmlFor={"blk-repo-"+key}>{label}</Label>
+                <Switch id={"blk-repo-"+key} checked={p.stats.includes(key)}
+                  onCheckedChange={on=>updateProps({stats:on ? [...p.stats,key] : p.stats.filter(k=>k!==key)})} />
+              </div>)}
+            </fieldset>
+            <div className="space-y-2">
+              <Label htmlFor="blk-repo-commits">Recent commits on the default branch</Label>
+              <Select value={String(p.commitLimit)} onValueChange={n=>updateProps({commitLimit:Number(n)})}>
+                <SelectTrigger id="blk-repo-commits"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">Hide commits</SelectItem>
+                  <SelectItem value="1">Most recent commit</SelectItem>
+                  <SelectItem value="2">2 commits</SelectItem>
+                  <SelectItem value="3">3 commits</SelectItem>
+                  <SelectItem value="4">4 commits</SelectItem>
+                  <SelectItem value="5">5 commits</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {p.commitLimit > 0 && <div className="flex items-center justify-between gap-3">
+              <Label htmlFor="blk-repo-messages">Show commit messages</Label>
+              <Switch id="blk-repo-messages" checked={p.showCommitMessages} onCheckedChange={on=>updateProps({showCommitMessages:on})} />
+            </div>}
+            <p className="text-xs text-muted-foreground">Open Preview to load GitHub data. Private repos aren’t supported.</p>
+          </div>;
+        })()}
+
         {block.type === "heading" && (
           <>
             <div className="space-y-2">
@@ -120,6 +217,23 @@ export function BlockInspector({
                   <SelectItem value="1">H1 · Page title</SelectItem>
                   <SelectItem value="2">H2 · Section</SelectItem>
                   <SelectItem value="3">H3 · Subsection</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="blk-heading-eyebrow">Eyebrow (optional)</Label>
+              <Input id="blk-heading-eyebrow" maxLength={100} value={(block.props as HeadingProps).eyebrow ?? ""} onChange={(e) => updateProps({ eyebrow: e.target.value })} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="blk-heading-size">Visual size</Label>
+              <Select value={(block.props as HeadingProps).size ?? "auto"} onValueChange={(v) => updateProps({ size: v })}>
+                <SelectTrigger id="blk-heading-size"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">Match heading level</SelectItem>
+                  <SelectItem value="small">Small</SelectItem>
+                  <SelectItem value="medium">Medium</SelectItem>
+                  <SelectItem value="large">Large</SelectItem>
+                  <SelectItem value="display">Display</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -175,7 +289,40 @@ export function BlockInspector({
                 <Upload className="h-3.5 w-3.5" />
                 {uploading ? "Uploading..." : "Upload image (max 2 MiB)"}
               </Button>
-              {uploadError && <p className="text-xs text-red-400">{uploadError}</p>}
+              {uploadError && <p role="status" className="text-xs text-red-400">{uploadError}</p>}
+              <Button type="button" variant="outline" size="sm" className="w-full" aria-expanded={showMedia}
+                onClick={async () => {
+                  setShowMedia(!showMedia);
+                  if (showMedia) return;
+                  setLoadingMedia(true);
+                  setMediaError(null);
+                  try { setMedia((await api.listMedia()).assets); }
+                  catch (error) { setMediaError(error instanceof Error ? error.message : "Could not load media."); }
+                  finally { setLoadingMedia(false); }
+                }}>Choose from media library</Button>
+              {showMedia && <div className="space-y-2 rounded-md border border-border p-2">
+                <Label htmlFor="blk-media-search">Find an uploaded image</Label>
+                <Input id="blk-media-search" value={mediaSearch} onChange={(e) => setMediaSearch(e.target.value)} placeholder="Search by filename" />
+                {loadingMedia && <p role="status" className="text-xs text-muted-foreground">Loading images...</p>}
+                {mediaError && <p role="status" className="text-xs text-red-400">{mediaError}</p>}
+                {!loadingMedia && !mediaError && (
+                  <div className="max-h-60 space-y-1 overflow-auto">
+                    {(media ?? []).filter((a) => a.filename.toLowerCase().includes(mediaSearch.trim().toLowerCase())).map((a) =>
+                      <button key={a.id} type="button" className="flex w-full items-center gap-2 rounded px-1 py-1 text-left hover:bg-accent"
+                        onClick={() => {
+                          updateProps({ src: "/api/admin/media/" + encodeURIComponent(a.id), assetId: a.id, alt: "" });
+                          setShowMedia(false);
+                        }}>
+                        <img src={"/api/admin/media/" + encodeURIComponent(a.id)} alt="" loading="lazy" className="size-8 shrink-0 rounded object-contain" />
+                        <span className="min-w-0 break-words text-xs">{a.filename}<span className="block text-[10px] text-muted-foreground">{a.published ? "Published" : "Private"}</span></span>
+                      </button>
+                    )}
+                    {(media ?? []).every((a) => !a.filename.toLowerCase().includes(mediaSearch.trim().toLowerCase())) && (
+                      <p className="text-xs text-muted-foreground">No matching images.</p>
+                    )}
+                  </div>
+                )}
+              </div>}
               <p className="text-[11px] text-muted-foreground">
                 Uploaded assets remain private until a revision referencing them is published.
               </p>
@@ -214,9 +361,45 @@ export function BlockInspector({
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
+                <Label htmlFor="blk-img-shape">Shape</Label>
+                <Select value={(block.props as ImageProps).shape ?? "rounded"} onValueChange={(v) => updateProps({ shape: v })}>
+                  <SelectTrigger id="blk-img-shape"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="square">Square corners</SelectItem>
+                    <SelectItem value="rounded">Rounded</SelectItem>
+                    <SelectItem value="soft">Extra rounded</SelectItem>
+                    <SelectItem value="circle">Circle</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="blk-img-size">Display size</Label>
+                <Select value={(block.props as ImageProps).displaySize ?? "full"} onValueChange={(v) => updateProps({ displaySize: v })}>
+                  <SelectTrigger id="blk-img-size"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="small">Small</SelectItem>
+                    <SelectItem value="medium">Medium</SelectItem>
+                    <SelectItem value="large">Large</SelectItem>
+                    <SelectItem value="full">Fill block</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="blk-img-position">Crop focus</Label>
+                <Select value={(block.props as ImageProps).position ?? "center"} onValueChange={(v) => updateProps({ position: v })}>
+                  <SelectTrigger id="blk-img-position"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="center">Center</SelectItem>
+                    <SelectItem value="top">Top</SelectItem>
+                    <SelectItem value="bottom">Bottom</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
                 <Label>Aspect</Label>
                 <Select
-                  value={(block.props as ImageProps).aspect}
+                  disabled={(block.props as ImageProps).shape === "circle"}
+                  value={(block.props as ImageProps).shape === "circle" ? "1:1" : (block.props as ImageProps).aspect}
                   onValueChange={(v) => updateProps({ aspect: v })}
                 >
                   <SelectTrigger>
@@ -319,22 +502,28 @@ export function BlockInspector({
           <>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
-                <Label>Column count</Label>
+                <Label htmlFor="blk-cols-count">Desktop columns</Label>
                 <Select
                   value={String((block.props as ColumnsProps).count)}
                   onValueChange={(v) => {
-                    const nextCount = Number(v) === 3 ? 3 : 2;
-                    const existing = (block.props as ColumnsProps).columns;
-                    const nextCols = Array.from({ length: nextCount }, (_, i) => existing[i] ?? []);
+                    const nextCount = Number(v) as ColumnsProps["count"];
+                    const nextCols = resizeColumns((block.props as ColumnsProps).columns, nextCount);
+                    if (nextCols.some((column) => column.length > 120)) {
+                      setUploadError("Move some blocks before reducing the column count.");
+                      return;
+                    }
+                    setUploadError(null);
                     updateProps({ count: nextCount, columns: nextCols });
                   }}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="blk-cols-count">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="1">1 column</SelectItem>
                     <SelectItem value="2">2 columns</SelectItem>
                     <SelectItem value="3">3 columns</SelectItem>
+                    <SelectItem value="4">4 columns</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -355,13 +544,19 @@ export function BlockInspector({
                 </Select>
               </div>
             </div>
-            <div className="flex items-center justify-between pt-1">
-              <Label htmlFor="blk-col-stack">Stack on mobile</Label>
-              <Switch
-                id="blk-col-stack"
-                checked={block.style.stackOnMobile !== false}
-                onCheckedChange={(v) => updateStyle({ stackOnMobile: v })}
-              />
+            <div className="space-y-2">
+              <Label htmlFor="blk-cols-mobile">Mobile layout</Label>
+              <Select value={String((block.props as ColumnsProps).mobileCount ?? (block.style.stackOnMobile === false ? "same" : 1))}
+                onValueChange={(v) => updateProps({ mobileCount: v === "same" ? "same" : Number(v) })}>
+                <SelectTrigger id="blk-cols-mobile"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="1">Stack in one column</SelectItem>
+                  <SelectItem value="2">Up to two columns</SelectItem>
+                  <SelectItem value="same">Match desktop</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] text-muted-foreground">Reducing desktop columns moves their contents into the last remaining column.</p>
+              {uploadError && <p role="status" className="text-xs text-red-400">{uploadError}</p>}
             </div>
           </>
         )}

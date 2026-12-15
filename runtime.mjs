@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { BlockTokDelivery } from "./blocktok-delivery.mjs";
+import { BlockTokDelivery } from "./blocktok/runtime/delivery.mjs";
 export { default } from "./worker.mjs";
 
 export class BlockTokReportPublisher extends DurableObject {

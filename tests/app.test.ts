@@ -1,14 +1,14 @@
 import { DatabaseSync } from "node:sqlite";
-import { createSampleTable, putSample, getSamplePage, expireSamples, nextSampleExpiry, SAMPLE_RETENTION_MS, type SampleSql } from "../server/blockTokSamples";
+import { createSampleTable, putSample, getSamplePage, expireSamples, nextSampleExpiry, SAMPLE_RETENTION_MS, type SampleSql } from "../blocktok/server/samples";
 import test from "node:test";
-import { migratedPolicy, registerVerifiedTestBuild } from "../shared/blockTokConfig";
+import { migratedPolicy, registerVerifiedTestBuild } from "../blocktok/shared/config";
 import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { createApp } from "../server";
 import { createCmsStore } from "../server/cmsStore";
 import { DiscordBotService } from "../server/discordBot";
-import { createWorkerBridge } from "../server/workerBridge";
+import { createWorkerBridge } from "../blocktok/server/workerBridge";
 import { isSafeUrl, parseInlineRichText, validateSlug } from "../shared/cmsTypes";
 
 const VALID_PNG_BASE64 = Buffer.from([

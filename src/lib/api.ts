@@ -1,4 +1,4 @@
-import type { Channels, PolicyWrite, SamplePage, PolicyAudit } from "@shared/blockTokConfig";
+import type { Channels, PolicyWrite, SamplePage, PolicyAudit } from "../../blocktok/shared/config";
 import type { PageDocument, PageRevision, PublicPagePayload, PublicSitePayload } from "@shared/cmsTypes";
 
 export interface AuthStatusResponse {
