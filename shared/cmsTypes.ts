@@ -47,6 +47,7 @@ export interface ImageProps {
   aspect: "auto" | "16:9" | "4:3" | "1:1";
   fit: "cover" | "contain";
   shape?: "square" | "rounded" | "soft" | "circle";
+  showBorder?: boolean;
   displaySize?: "small" | "medium" | "large" | "full";
   position?: "center" | "top" | "bottom";
   assetId?: string;
@@ -409,7 +410,7 @@ export function sanitizeBlocks(raw: unknown, depth = 0): PageBlock[] {
           typeof props.assetId === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(props.assetId)
             ? props.assetId
             : undefined;
-        out.push({ id, type, style, props: { src, alt, caption, aspect, fit, ...(shape ? { shape } : {}), ...(displaySize ? { displaySize } : {}), ...(position ? { position } : {}), ...(assetId ? { assetId } : {}) } });
+        out.push({ id, type, style, props: { src, alt, caption, aspect, fit, ...(shape ? { shape } : {}), ...(typeof props.showBorder === "boolean" ? { showBorder: props.showBorder } : {}), ...(displaySize ? { displaySize } : {}), ...(position ? { position } : {}), ...(assetId ? { assetId } : {}) } });
         break;
       }
       case "button": {

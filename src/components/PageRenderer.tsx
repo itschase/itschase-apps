@@ -177,6 +177,7 @@ function ImageBlockView({ props, isPublic, align }: { props: ImageProps; isPubli
   }, [resolvedSrc]);
 
   const shape = props.shape ?? "rounded";
+  const framed = props.showBorder !== false;
   const boxClass = cn("w-full", IMAGE_SIZE[props.displaySize ?? "full"], align === "center" ? "mx-auto" : align === "right" ? "ml-auto" : "");
   const aspectClass =
     shape === "circle" ? "aspect-square" : props.aspect === "16:9"
@@ -192,7 +193,8 @@ function ImageBlockView({ props, isPublic, align }: { props: ImageProps; isPubli
       <div
         className={cn(
           boxClass, IMAGE_SHAPE[shape],
-          "flex flex-col items-center justify-center gap-2 overflow-hidden border border-dashed border-border bg-[#0d0d10] p-2 text-center text-xs text-muted-foreground",
+          "flex flex-col items-center justify-center gap-2 overflow-hidden p-2 text-center text-xs text-muted-foreground",
+          framed && "border border-dashed border-border bg-[#0d0d10]",
           aspectClass || "min-h-[180px]"
         )}
       >
@@ -204,7 +206,7 @@ function ImageBlockView({ props, isPublic, align }: { props: ImageProps; isPubli
 
   return (
     <figure className={cn(boxClass, "space-y-2")}>
-      <div className={cn("w-full overflow-hidden border border-border bg-[#0d0d10]", IMAGE_SHAPE[shape], aspectClass)}>
+      <div className={cn("w-full overflow-hidden", framed && "border border-border bg-[#0d0d10]", IMAGE_SHAPE[shape], aspectClass)}>
         <img
           src={resolvedSrc}
           alt={props.alt || ""}

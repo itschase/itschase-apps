@@ -10,10 +10,10 @@ In Admin → Pages, select the homepage. Open **Pages and outline** if the sideb
 | Heading | Eyebrow, title, heading level and visual size; level remains independent of size |
 | Columns | 1–4 desktop columns, spacing, and mobile stack, up-to-two or same-as-desktop layout |
 | Card | Outline label, accent and corners; add or reorder headings, rich text, images and links inside |
-| Image | Upload or reuse private media, URL, alt text, caption, aspect, fit, crop focus, display size and shape |
+| Image | Upload or reuse private media, URL, alt text, caption, aspect, fit, crop focus, display size, shape, and an independent Show border switch |
 | Button / Link | Label, destination, style and whether to open an external link in a new tab |
 
-Drag the grip to reveal **Place here** slots for reordering within the current container. To change containers, use the labeled **Move inside** or **Move into column** target. The page has a separate **Move to end of page** target. These targets are separate from the **Add inside** buttons.
+Drag the grip to reveal **Place here** slots for reordering within the current container. To change containers, use the labeled **Move inside** or **Move into column** target. The page has a separate **Move to end of page** target. These targets are separate from the **Add inside** buttons. On long pages, hold a dragged block near the top or bottom edge of the editing canvas to scroll without releasing it.
 
 Click the grip or use **Move block…** in the inspector to choose a destination without dragging. Set the placement to the beginning or end. For blocks in different columns of the same grid, choose **Swap with** to exchange two blocks in one step while preserving their contents and neighboring positions. Use Move block up/down for sibling ordering. Reducing desktop columns moves contents into the last remaining column rather than deleting them.
 
