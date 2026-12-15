@@ -1,63 +1,199 @@
-# itschase-apps
+# itschase Apps
 
-[![Use: Serve app APIs](https://img.shields.io/badge/Use-Serve%20app%20APIs-6D4292?style=for-the-badge&labelColor=24283B&logo=typescript&logoColor=white)](#blocktok-schema-3)
-[![Deploy: Cloudflare Workers](https://img.shields.io/badge/Deploy-Cloudflare%20Workers-9A4C17?style=for-the-badge&labelColor=24283B&logo=cloudflare&logoColor=white)](#blocktok-schema-3)
-[![Docs: BlockTok schema 3](https://img.shields.io/badge/Docs-BlockTok%20schema%203-49566D?style=for-the-badge&labelColor=24283B)](#blocktok-schema-3)
-[![Reporting: Per-build opt-in](https://img.shields.io/badge/Reporting-Per--build%20opt--in-176B70?style=for-the-badge&labelColor=24283B)](#per-build-diagnostics-and-update-policy)
+**A hub for organizing itschase apps and managing their service connections in one place.**
+
+[![Open itschase Apps](https://img.shields.io/badge/Apps-Open%20Hub-6252A0?style=for-the-badge&labelColor=24283B)](https://apps.itschase.workers.dev/)
+[![Runtime: Cloudflare Workers](https://img.shields.io/badge/Runtime-Cloudflare%20Workers-9A4C17?style=for-the-badge&labelColor=24283B&logo=cloudflare&logoColor=white)](#development-and-deployment)
+[![Console: Owner-only](https://img.shields.io/badge/Console-Owner--only-49566D?style=for-the-badge&labelColor=24283B)](https://apps.itschase.workers.dev/admin)
 [![kofi: buy me a coffee](https://img.shields.io/badge/kofi-buy%20me%20a%20coffee-blue?style=for-the-badge)](https://ko-fi.com/itschase)
 
-Shared services for itschase apps. The first service receives opt-in BlockTok diagnostic reports at `POST /api/blocktok/v1/reports` and lists them in the private `/blocktok/inbox/`.
+| Open a section | What it helps manage |
+| :--- | :--- |
+| [BlockTok](#blocktok) | Update offers, per-build diagnostic policy, and report delivery |
+| [GitHub Management](#github-management) | Repository access, Actions retention, and cleanup history |
+| [Cloudflare Build Notifiers](#cloudflare-build-notifiers) | Route Workers Builds events to Discord and check delivery |
+| [Discord](#discord) | Owner sign-in, bot access checks, and notifier channel setup |
+| [Pages](#pages) | Draft, preview, publish, or restore public site pages |
 
-Reports contain software versions and ordered tuples of relative time in milliseconds, event scope, event code, and a local operation number or zero. Schema 2 also records recognized technical evidence such as playback and window classes, renderer state, detector decisions, and foreground transitions. UI class and selector details must follow a bounded runtime symbol format. All other details must match the fixed vocabulary. The server rejects free text and unknown fields. Reports expire after seven days. Stable update metadata and downloads stay on GitHub.
+The public hub is open to visitors. The administration console is restricted to the configured Discord owner account.
 
-Anyone can submit an opted-in report without credentials. Intake is limited using the Cloudflare edge IP for abuse prevention, with no IP field in stored reports. The separate review key can read the inbox using HTTP Basic with username `reviewer` or an Authorization bearer header. Store it outside the repository. Use HTTPS. Do not log report payloads or authentication headers.
+---
 
-The Worker uses a dedicated KV namespace bound as `REPORTS`, a rate limiter bound as `REPORT_LIMIT` (six requests per 60 seconds per edge IP), and the `REVIEW_KEY` secret. Run the offline tests with `node --test worker.test.mjs blocktok-v3.test.mjs`.
+## BlockTok
 
-## Private GitHub tickets
+<details>
+<summary><strong>Expand BlockTok: update policy, diagnostics, and delivery</strong></summary>
 
-A separate PRIVATE_TICKET_KEY authenticates the receipt-only queue at
-/api/blocktok/v1/private-ticket-queue. When configured, new uploads produce queue
-entries alongside the existing seven-day report. The queue key cannot read the
-review inbox. The private GitHub issue links to the report; it does not retain a
-copy of the report. No reports are backfilled.
+<br>
 
-## Direct issue creation
+[![BlockTok: Official releases](https://img.shields.io/badge/BlockTok-Official%20Releases-B34566?style=for-the-badge&labelColor=24283B&logo=github&logoColor=white)](https://github.com/itschase/BlockTok/releases)
+[![Reporting: Exact-build opt-in](https://img.shields.io/badge/Reporting-Exact--build%20opt--in-176B70?style=for-the-badge&labelColor=24283B)](#diagnostic-delivery)
+[![Console: BlockTok](https://img.shields.io/badge/Console-BlockTok-49566D?style=for-the-badge&labelColor=24283B)](https://apps.itschase.workers.dev/admin/blocktok)
 
-When GITHUB_ISSUE_CREATE_TOKEN is configured, the Worker creates the public ticket
-as soon as it stores the diagnostic receipt, without a GitHub Actions dispatch.
-Use a fine-grained credential restricted to itschase/BlockTok, with Issues: write
-only. Store it as a Cloudflare secret. By default the ticket contains only an opaque marker,
-BlockTok release number, and triage fields, never the diagnostic or inbox link.
-Do not switch off scheduled filing until direct creation has been verified.
-Clients that disclose public GitHub publication before the user sends may set
-`BlockTok-Report-Visibility: public-github-v1`. The Worker embeds the validated
-report in the issue body, with numbered issue comments for longer reports.
-The original upload still expires after seven days; the GitHub copy does not.
-Existing clients omit this header and their report is not published.
+Apps serves BlockTok's update metadata and coordinates its diagnostic reports. GitHub remains the source for release assets; Apps does not host or install the dylib.
 
-## Preview update feed
+### Per-build diagnostics and update policy
 
-`GET /api/blocktok/v1/update/preview` is a public, read-only compatibility route for older previews. It looks for the latest published `vMAJOR.MINOR.PATCH-preview.BUILD` prerelease in the fixed BlockTok GitHub repository and verifies the official release page, the exact two asset URLs, uploaded state, size bounds, and SHA-256 digests. The response matches the existing preview client: `{preview:null}` if GitHub returned a valid list without a preview, or `{preview:{...}}` for a verified candidate. Upstream errors and invalid candidates return 503; only successful responses are edge-cached for two minutes. No diagnostics, storage bindings, or downloads pass through this route. Retired preview releases are excluded even if upstream metadata is stale.
+| Control | What it does |
+| :--- | :--- |
+| **Stable updates** | Follows the latest verified stable GitHub release. Stable clients identify themselves with preview number `0`. |
+| **Preview updates** | Follow GitHub, pin a verified preview tag, or pause preview offers. Release metadata is checked against the expected download URLs, assets, sizes and digests. |
+| **Automatic diagnostics** | Uses exact `version:preview` policy. The latest verified stable build is eligible by default unless explicitly denied; the user must still opt in. An unlisted preview does not become eligible simply by checking in. |
+| **Version checks** | Shows bounded, non-identifying recent samples by build, at most one sample per minute across the feed, retained for 24 hours. This is not a precise traffic or user count. |
 
-## Per-build diagnostics and update policy
+Change policy in **Admin → BlockTok**. Review the diff before saving. The console cannot create or move GitHub tags. Clients that check GitHub directly do not use the console's update selections, and clients compare offers against the installed version.
 
-`GET /api/blocktok/v1/policy?version=1.2.51&preview=2` checks an exact client build. Use preview `0` for the stable channel. The no-store JSON contains `schema` (1), the queried `version` and numeric `preview`, boolean `collectLogs`, and `update`. Update metadata is independently verified for the requested channel; `null` means none was offered or verified. Clients compare the update against their installed build. The query requires no account, device, or session identifiers.
+### Diagnostic delivery
 
-`BLOCKTOK_AUTO_LOG_BUILDS` is a plain-text Worker variable containing a comma-separated list of exact `version:preview` pairs. Example: `1.2.72:0` allows only BlockTok 1.2.72 stable. An unset or empty variable disables all automatic session logging. Invalid entries disable the entire list. This permission does not replace the user's separate opt-in.
+| Path | Eligibility | What may be published |
+| :--- | :--- | :--- |
+| **Manual Send** | The user reviews and explicitly submits an individual report. | Validated diagnostic events. A flagged item can include bounded public-post evidence if the client includes it and validation accepts it. |
+| **Automatic session** | The exact build is eligible and the user grants consent. | Redacted, ordered batches to a session issue. Automatic batches do not include the manual public-post text fields. |
+| **Legacy receipt queue** | Separately configured for older clients. | Receipt-only routing for private tickets; no backfill. The private queue does not grant access to the review inbox. |
 
-Automatic session intake (`POST` and `PATCH /api/blocktok/v1/session`) requires the numeric `BlockTok-Preview` header and an allowlisted `blocktok` version in the report. Disabled or legacy builds cannot create or append automatic issue data, but the Worker cannot change how already-installed software collects logs locally. Manual reports and the existing preview feed are unchanged.
+**Delivery sequence:** validate → assign or find the issue → publish the body and any numbered continuation comments → confirm each part → return the receipt. A successful metadata check or a reachable receiver does not mean GitHub has received a report. The schema 3 receipt identifies the issue, batch, request checksum and accepted row count. Retries must reuse the same submission, batch and request bytes. Uncertain publication is checked against GitHub before a retry proceeds; unconfirmed batches do not count as successful.
 
-## BlockTok schema 3
+| Interface | Purpose |
+| :--- | :--- |
+| `GET /api/blocktok/v1/policy?version=1.3.4&preview=0` | Exact-build eligibility and independently verified update metadata. No account, device or session ID is required. |
+| `GET /api/blocktok/v1/update/preview` | Read-only compatibility feed for older preview clients. |
+| `GET /api/blocktok/v3/diagnostics` | Read-only schema and publication-binding readiness check. |
+| `POST /api/blocktok/v3/diagnostics` | Validates [schema 3 reports](#blocktok-schema-3). |
+| Legacy `/api/blocktok/v1/reports`, `/api/blocktok/v1/session` and `/blocktok/inbox/` | Compatibility intake and private review. The inbox is separately authenticated. |
 
-`POST /api/blocktok/v3/diagnostics` accepts a report up to 144 KiB with at most 600 chronological events. A row carries relative milliseconds, scope, event code, operation, fixed details, visit, and an optional structured record. The report includes counts for skipped, trimmed, and coalesced evidence. Layout samples use bounded class names and fixed roles, regions, and visibility states.
+### BlockTok schema 3
 
-- Explicit Send uses visibility `public-github-v3`, a random `BlockTok-Submission` UUID, and batch number `1`. Only this mode accepts bounded public post evidence from a Flag. Fields can be unavailable or withheld. The client binds them to the visibly flagged item, excludes the signed-in account, and filters private text. The receiver separately enforces the field keys and grammar and encodes punctuation before rendering values as issue text.
-- Automatic diagnostics use visibility `public-session-v3`, `BlockTok-Consent: granted`, and the exact `BlockTok-Preview` policy. The session reuses its submission UUID and sends monotonically increasing `BlockTok-Batch` numbers. Automatic rows never include public post text.
-- A published receipt identifies the issue, batch sequence, exact request SHA-256, and row count. The publisher checks each returned GitHub issue or comment body. It keeps the next part and the last receipt in a SQLite Durable Object per submission. An uncertain write is reconciled against GitHub by comparing the exact rendered body and publication marker. If the write cannot be confirmed, the batch stays unacknowledged. Retry the same batch with the same bytes. Publisher state expires seven days after activity, while published issues retain their usual GitHub lifecycle.
+The receiver accepts up to 144 KiB and 600 events per request. Rows carry relative timing, a fixed event vocabulary, and local operation or visit identifiers. Optional layout evidence is bounded to recognized technical fields.
 
-### Deploying the receiver
+**Privacy and retention:** The receiver validates fields and rejects arbitrary text outside the allowed schema. The edge applies an IP-based intake limit without putting that IP into the stored report. Legacy inbox reports and schema 3 publication state expire after seven days under their respective retention rules. **Published GitHub reports follow GitHub's lifecycle** and do not disappear when Worker state expires. Do not include private details in a manual report.
 
-Use `runtime.mjs` as the Worker entry point and upload `worker.mjs`, `blocktok-delivery.mjs`, and `blocktok-public-fields.mjs` alongside it. Preserve existing bindings, configuration, secrets, and the exact `BLOCKTOK_AUTO_LOG_BUILDS` value. Bind `BLOCKTOK_REPORT_PUBLISHER` to `BlockTokReportPublisher` in the same Worker. Provision that class with SQLite storage when first deploying it. Later versions must keep the binding and its namespace.
+For maintainers: the BlockTok publishing credential is scoped to issue delivery and is distinct from GitHub Management credentials. The production dashboard is authoritative after the one-time import from `BLOCKTOK_AUTO_LOG_BUILDS`. Preserve the legacy routes, rate-limit binding, and publisher state when changing the Worker.
 
-`GET /api/blocktok/v3/diagnostics` shows schema and binding readiness without writing a report. Verify that the legacy v1 policy and validation still work before the client release. Use a real flagged Send to verify that its full accepted batch appears in GitHub, then verify a separately opted-in automatic append on an eligible build. An HTTP connection or the readiness response only checks the receiver itself.
+</details>
+
+## GitHub Management
+
+<details>
+<summary><strong>Expand GitHub Management: app setup, Actions cleanup, and audit history</strong></summary>
+
+<br>
+
+[![GitHub: Actions retention](https://img.shields.io/badge/GitHub-Actions%20Retention-435B8D?style=for-the-badge&labelColor=24283B&logo=github&logoColor=white)](https://apps.itschase.workers.dev/admin/github)
+[![Guide: GitHub App setup](https://img.shields.io/badge/Guide-GitHub%20App%20Setup-52657B?style=for-the-badge&labelColor=24283B)](https://github.com/itschase/itschase-apps/blob/production/apps/GITHUB-SETUP.md)
+
+GitHub Management uses a GitHub App installation to manage Actions retention for repositories explicitly assigned to the installation. The owner console uses Discord sign-in; it does not require GitHub user OAuth.
+
+| Tab | What you can do |
+| :--- | :--- |
+| **Overview** | Review connection and cleanup status; run **Check all** before enabling a policy. |
+| **Repositories** | Add repositories visible to the installed GitHub App. Assign repository access in GitHub first. |
+| **Actions Cleanup** | Set retention, enable or pause daily cleanup per repository, start a confirmed manual cleanup, or stop pending work. |
+| **Activity Log** | Review scans, eligible counts, confirmed deletions, retries and errors. |
+| **Settings** | Follow registration steps, test installation access, and check the latest signed webhook receipt. |
+
+1. Register and install a GitHub App with **Actions: read and write** and metadata read access only. See the [setup guide](https://github.com/itschase/itschase-apps/blob/production/apps/GITHUB-SETUP.md) for the production settings and secret names.
+2. Test the installation connection, then run **Check all** while policies remain paused. A successful webhook ping validates webhook delivery, not repository access, and **never starts cleanup**.
+3. Review eligible counts and enable each repository separately. New policies start paused with seven-day retention and a default daily time of **3:00 a.m. America/New_York**. Changing retention requires a fresh check.
+
+**What deletion means:** Cleanup rescans before deleting and considers completed runs past the configured age. Deleting a run removes its logs and Actions artifacts permanently. Release assets, workflow definitions, repositories and branches are outside this cleanup. Stop prevents new deletions after any request already in flight. Only confirmed deletions are counted as deleted.
+
+</details>
+
+## Cloudflare Build Notifiers
+
+<details>
+<summary><strong>Expand Cloudflare Build Notifiers: routes, templates, variables, and history</strong></summary>
+
+<br>
+
+[![Cloudflare: Workers Builds](https://img.shields.io/badge/Cloudflare-Workers%20Builds-9A4C17?style=for-the-badge&labelColor=24283B&logo=cloudflare&logoColor=white)](https://apps.itschase.workers.dev/admin/cloudflare-build-notifiers)
+[![Discord: Webhook delivery](https://img.shields.io/badge/Discord-Webhook%20Delivery-5865A7?style=for-the-badge&labelColor=24283B&logo=discord&logoColor=white)](#discord)
+[![Guide: Notifier setup](https://img.shields.io/badge/Guide-Notifier%20Setup-52657B?style=for-the-badge&labelColor=24283B)](https://github.com/itschase/itschase-apps/blob/production/apps/BUILD-NOTIFIERS.md)
+
+**Workers Builds event → Cloudflare Queue → Apps Worker → Discord webhook → History**
+
+The Apps Worker consumes the configured project queues and routes **started**, **succeeded**, **failed**, and **canceled** events. Each enabled status generates a separate message using the shared template; it does not replace the previous status message. Manual uploads through Wrangler or the Cloudflare dashboard are outside Workers Builds notifications.
+
+| Project | Production branch | Queue |
+| :--- | :--- | :--- |
+| Apps | `production/apps` | `apps-build-alerts` |
+| EmoteDepot | `main` | `emotedepot-build-alerts` |
+| Everfall Limited Watcher | `master` | `everfall-build-alerts` |
+| Intendant | `main` | `intendant-build-alerts` |
+
+| Tab | What it controls |
+| :--- | :--- |
+| **Notifiers** | Configure a project, its Discord destination, sender, enabled state and branch filters. Shared notification settings determine which events post. |
+| **Webhooks** | Manage bot-created or manually supplied destinations. Credentials are encrypted; clearing a destination in Apps does not delete the webhook in Discord. |
+| **Templates** | Preview the message and its embed. Live events, labeled tests and resends use the shared template. |
+| **Variables** | Use project, build and commit fields such as `{{project.name}}`, `{{build.branch}}`, `{{git.short_commit}}`, and `{{build.status_emoji}}`. Shared status labels, colors and emojis can be changed per event. |
+| **History** | Inspect recent delivery results and resend using current settings. An uncertain Discord acknowledgment can still produce a duplicate. |
+| **Settings** | Review configuration revisions and restore saved settings. Exports and history do not restore webhook credentials. |
+
+**Typical setup:** Select the project → choose a server and channel → use the channel → confirm shared event settings and sender → save → send a labeled test → check both Discord and History. A test can use a configured destination even when normal notifications are disabled. A saved custom avatar is publicly reachable at its avatar URL. Mentions are disabled.
+
+A dashboard save does **not** provision Cloudflare infrastructure. A new project also needs a Workers Builds trigger and event subscription, a queue, and a consumer in the production Worker config. Keep one consumer per queue; see the [notifier deployment and recovery guide](https://github.com/itschase/itschase-apps/blob/production/apps/BUILD-NOTIFIERS.md).
+
+</details>
+
+## Discord
+
+<details>
+<summary><strong>Expand Discord: owner sign-in, bot access, and notification destinations</strong></summary>
+
+<br>
+
+[![Discord: Access check](https://img.shields.io/badge/Discord-Access%20Check-5865A7?style=for-the-badge&labelColor=24283B&logo=discord&logoColor=white)](https://apps.itschase.workers.dev/admin/discord)
+
+| Connection | Purpose | What it cannot do by itself |
+| :--- | :--- | :--- |
+| **Discord OAuth** | Signs in the one configured owner to the admin console. Register the exact callback `https://apps.itschase.workers.dev/auth/callback` in the Discord application. | Does not install a bot or grant access to the owner's servers. |
+| **Discord tab** | Lists the configured bot's joined servers and shows whether it has Administrator status. | Does not invite the bot, modify server permissions, or send messages. |
+| **Notifier channel selection** | In **Cloudflare Build Notifiers → Configure**, choose a text or announcement channel in a server the bot has joined. Apps can create or reuse a bot-managed webhook. | Does not enable the notifier or create a Cloudflare event subscription. |
+| **Discord webhook** | Posts build announcements to the selected Discord channel. | Cannot sign a person in or act as a replacement for bot membership and permissions. |
+
+Invite the bot from Discord first. For bot-managed destinations, it needs **View Channel** and **Manage Webhooks** in the chosen channel. The Discord tab's Administrator indicator is an access report, not a requirement to grant server-wide Administrator for notifications. Verify delivery from the notifier's labeled test and history, not just the bot's guild list.
+
+Keep OAuth secrets, bot tokens, and webhook URLs in the intended server or Worker settings, never in GitHub, issue comments, or shared screenshots.
+
+</details>
+
+## Pages
+
+<details>
+<summary><strong>Expand Pages: drafts, previews, publishing, and revisions</strong></summary>
+
+<br>
+
+[Open Pages](https://apps.itschase.workers.dev/admin/pages) to build public site pages with content blocks and media. Edit a private draft, preview it at desktop or mobile widths, and publish when ready. Existing pages can be duplicated or archived, and saved revisions can be restored. Published pages and their public media are served from the hub; unpublished drafts and private media require owner access. The page editor does not change GitHub retention, BlockTok policy, or notifier routing.
+
+</details>
+
+## Development and deployment
+
+<details>
+<summary><strong>Expand maintainer setup: branches, local checks, and production safeguards</strong></summary>
+
+<br>
+
+| Branch or configuration | Purpose |
+| :--- | :--- |
+| [`main`](https://github.com/itschase/itschase-apps/tree/main) | Default branch and repository landing page. Do not assume it contains every feature deployed to the hub. |
+| [`production/apps`](https://github.com/itschase/itschase-apps/tree/production/apps) | Production feature source and Cloudflare Workers Builds deployment branch for the `apps` Worker. [Production changelog](https://github.com/itschase/itschase-apps/blob/production/apps/CHANGELOG.md). |
+| [`wrangler.local.jsonc`](https://github.com/itschase/itschase-apps/blob/production/apps/wrangler.local.jsonc) | Isolated local Worker and integration test configuration. Do not deploy it. |
+| [`wrangler.production.jsonc`](https://github.com/itschase/itschase-apps/blob/production/apps/wrangler.production.jsonc) | Live bindings and four queue consumers. Preserve existing Durable Object namespaces, KV, limits, secrets and variables. |
+
+Run the following **from a checkout of `production/apps`** with Node.js and Bun available:
+
+```sh
+bun install --frozen-lockfile
+npm test
+npm run stage:check
+npm run test:stage-runtime
+```
+
+Use `npm run stage:local` for the Cloudflare runtime locally. The standalone development server is useful for UI work, but it does not replace the Worker integration environment for durable scheduling or queue delivery. The local runtime suite uses simulated services rather than sending real Discord notifications or deleting GitHub runs.
+
+Keep the four Durable Object roles separate: site and BlockTok policy state, BlockTok report publication, build notifications, and GitHub Management. Configure credentials using deployment secret settings. Do not replace the production resource bindings with local definitions. After a production deployment, verify public site and receiver readiness, anonymous denial for private APIs, and any deliberately configured test delivery separately.
+
+</details>
