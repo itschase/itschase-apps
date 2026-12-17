@@ -37,23 +37,61 @@ function usePage<T>(get:(cursor?:string)=>Promise<{rows:T[];nextCursor:string|nu
 }
 
 async function getBatches(cursor?:string) {
-  const data=await apiJson<{batches:Batch[];nextCursor:string|null}>(url(cursor?{cursor}:{}));
-  return {rows:data.batches,nextCursor:data.nextCursor};
+  const data=await apiJson<{batches:Batch[];nextCursor:string|null;firstCursor?:string}>(url(cursor?{cursor}:{}));
+  return {rows:data.batches,nextCursor:data.nextCursor,firstCursor:data.firstCursor};
+}
+
+function useBatchPages() {
+  const [rows,setRows]=React.useState<Batch[]|null>(null);
+  const [cursors,setCursors]=React.useState<(string|null)[]>([null]);
+  const [index,setIndex]=React.useState(0);
+  const [next,setNext]=React.useState<string|null>(null);
+  const [pending,setPending]=React.useState(true);
+  const [error,setError]=React.useState(false);
+  const busy=React.useRef(false);
+  const sequence=React.useRef(0);
+  const load=React.useCallback(async (target:number, history:(string|null)[])=>{
+    if (busy.current) return;
+    busy.current=true;
+    const token=++sequence.current;
+    setPending(true);
+    setError(false);
+    try {
+      const data=await getBatches(history[target]??undefined);
+      if(token!==sequence.current)return;
+      setRows(data.rows);
+      setNext(data.nextCursor);
+      setCursors(history.slice(0,target+1).map((cursor,i)=>i===0?(data.firstCursor??cursor):cursor));
+      setIndex(target);
+    } catch {
+      if(token===sequence.current)setError(true);
+    } finally {
+      if(token===sequence.current){busy.current=false;setPending(false);}
+    }
+  },[]);
+  React.useEffect(()=>{
+    void load(0,[null]);
+    return ()=>{sequence.current++;busy.current=false;};
+  },[load]);
+  return {rows,index,next,pending,error,
+    refresh:()=>load(0,[null]),
+    previous:()=>index>0&&load(index-1,cursors),
+    following:()=>next&&load(index+1,[...cursors,next])};
 }
 
 export function CatalogInbox() {
   const [selected,setSelected]=React.useState<Batch|null>(null);
-  const page=usePage(getBatches);
+  const page=useBatchPages();
   return <section aria-labelledby="catalog-inbox" className="space-y-3">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><h2 id="catalog-inbox" className="text-sm font-semibold">Creator intake inbox</h2>
-        <p className="mt-1 text-xs text-muted-foreground">Uploads appear here when received. The daily job deduplicates and writes the catalog separately. Counts below are submitted records, not unique catalog additions.</p></div>
-      <Button size="sm" variant="outline" disabled={page.pending} onClick={()=>void page.load()}>Refresh inbox</Button>
+        <p className="mt-1 text-xs text-muted-foreground">Newest received batches first. The daily job deduplicates and writes the catalog separately. Counts below are submitted records, not unique catalog additions.</p></div>
+      <Button size="sm" variant="outline" disabled={page.pending} onClick={()=>void page.refresh()}>Refresh inbox</Button>
     </div>
     {page.error && <p role="alert" className="text-sm text-destructive">Couldn’t load the private intake inbox. Try refreshing.</p>}
     {page.pending && <p role="status" className="text-sm text-muted-foreground">Loading uploads…</p>}
-    {!page.pending && !page.error && page.rows?.length===0 && !page.cursor &&
-      <p className="rounded-lg border bg-card p-4 text-sm text-muted-foreground">No retained uploads. Refresh after your test build sends a batch.</p>}
+    {!page.pending && !page.error && page.rows?.length===0 && page.index===0 && !page.next &&
+      <p className="rounded-lg border bg-card p-4 text-sm text-muted-foreground">No retained uploads.</p>}
     {page.rows && page.rows.length>0 && <ul className="divide-y rounded-lg border bg-card">
       {page.rows.map(b=><li key={b.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
         <div className="min-w-0 space-y-1">
@@ -67,7 +105,13 @@ export function CatalogInbox() {
         <Button variant="outline" size="sm" aria-label={"View usernames for batch "+b.id} onClick={()=>setSelected(b)}>View usernames</Button>
       </li>)}
     </ul>}
-    {page.cursor && <Button variant="outline" size="sm" disabled={page.pending} onClick={()=>void page.load(page.cursor!)}>More uploads</Button>}
+    {page.rows?.length===0 && page.index>0 && !page.pending && !page.error &&
+      <p className="rounded-lg border bg-card p-4 text-sm text-muted-foreground">No retained uploads on this page. Go back or refresh.</p>}
+    {(page.index>0 || page.next) && <nav aria-label="Creator intake pages" className="flex flex-wrap items-center justify-between gap-2">
+      <Button variant="outline" size="sm" disabled={page.pending || page.index===0} onClick={()=>void page.previous()}>Previous</Button>
+      <span aria-live="polite" className="text-xs tabular-nums text-muted-foreground">Page {page.index+1}</span>
+      <Button variant="outline" size="sm" disabled={page.pending || !page.next} onClick={()=>void page.following()}>Next</Button>
+    </nav>}
     <Dialog open={!!selected} onOpenChange={open=>{if(!open)setSelected(null);}}>
       {selected && <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
