@@ -1,0 +1,13 @@
+{
+  "name":"blocktok-catalog-pilot",
+  "main":"blocktok/runtime/manifest-stage-worker.mjs",
+  "compatibility_date":"2026-12-12",
+  "workers_dev":false,
+  "preview_urls":false,
+  "d1_databases":[{"binding":"MANIFEST_DB","database_name":"blocktok-catalog-pilot","database_id":"be7932e5-4cf3-432f-8444-3f9e0362c3d0","migrations_dir":"blocktok/migrations"}],
+  "r2_buckets":[{"binding":"MANIFEST_INBOX","bucket_name":"blocktok-catalog-pilot"}],
+  "durable_objects":{"bindings":[{"name":"MANIFEST_STAGE_RUNNER","class_name":"ManifestStageRunner"}]},
+  "migrations":[{"tag":"pilot-v1","new_sqlite_classes":["ManifestStageRunner"]}],
+  "triggers":{"crons":["15 4 * * *"]},
+  "vars":{"BLOCKTOK_MANIFEST_HOSTED_PILOT":"enabled","MANIFEST_STAGE_CLIENT_VERSION":"1.3.5","MANIFEST_STAGE_CLIENT_PREVIEW":"286"}
+}

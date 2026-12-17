@@ -1,4 +1,4 @@
-// Local-only Cloudflare rehearsal. Not imported by production Apps.
+// Private catalog service, used by the synthetic or owner-preview Worker.
 import { DurableObject } from "cloudflare:workers";
 import {receiveManifestPart} from "./manifest-intake.mjs";
 import {runManifestStage} from "./manifest-stage-runner.mjs";
@@ -16,6 +16,13 @@ const authorize=async (request,secret)=>{
   for(let i=0;i<a.length;i++) difference|=a[i]^b[i];
   return difference===0;
 };
+const hosted=env=>env.BLOCKTOK_MANIFEST_HOSTED_PILOT==="enabled";
+const activePilot=env=>hosted(env)&&Number(env.MANIFEST_PILOT_EXPIRES_AT)>Math.floor(Date.now()/1000)&&
+    typeof env.MANIFEST_PILOT_SOURCE_IP==="string"&&env.MANIFEST_PILOT_SOURCE_IP.length>0;
+const approvedConnection=(request,env)=>activePilot(env)&&
+    request.headers.get("X-BlockTok-Pilot-Source")===env.MANIFEST_PILOT_SOURCE_IP;
+const hostedPolicy=(v,t,src,r)=>v===1 && ["shop","series"].includes(t) &&
+    ["auto","manual"].includes(src) && r==="native_"+t+"_binding";
 const runStub=env=>env.MANIFEST_STAGE_RUNNER.getByName("catalog");
 export class ManifestStageRunner extends DurableObject {
   busy=false;
@@ -30,7 +37,7 @@ export class ManifestStageRunner extends DurableObject {
       if (!active) await this.ctx.storage.put("active",run);
       if (!resumeOnly) await this.ctx.storage.setAlarm(Date.now()+60_000);
       const result=await runManifestStage({bucket:this.env.MANIFEST_INBOX,db:this.env.MANIFEST_DB,
-        ...run,evidencePolicy:stagePolicy});
+        ...run,evidencePolicy:hosted(this.env)?hostedPolicy:stagePolicy,requireFixture:!hosted(this.env)});
       if (result.status==="pending") {
         await this.ctx.storage.setAlarm(Date.now()+2_000);
         return {...result,runId:run.runId};
@@ -47,8 +54,28 @@ export class ManifestStageRunner extends DurableObject {
 }
 export default {
   async fetch(request,env){
-    if (env.BLOCKTOK_MANIFEST_LOCAL_STAGE!=="enabled") return json({error:"not_found"},404);
     const path=new URL(request.url).pathname;
+    if(hosted(env)){
+      if(path==="/internal/manifest/status"&&request.method==="GET")
+        return json({state:activePilot(env)?"owner_pilot":"disabled",acceptingUploads:activePilot(env),method:"POST",path:"/api/blocktok/v1/manifest/parts"});
+      if(!approvedConnection(request,env))return json({error:"not_found"},404);
+      if(path==="/api/blocktok/v1/policy"&&request.method==="GET"){
+        const q=new URL(request.url).searchParams;
+        if(q.size!==2||q.getAll("version").length!==1||q.getAll("preview").length!==1)
+          return json({error:"invalid_version"},400);
+        try{
+          const p=await issueStageManifestPolicy(env,q.get("version"),q.get("preview"),Math.floor(Date.now()/1000),"owner-pilot");
+          return p?json(p):json({error:"unsupported_build"},403);
+        }catch{return json({error:"policy_unavailable"},503);}
+      }
+      if(path==="/api/blocktok/v1/manifest/parts"){
+        return receiveManifestPart(request,{bucket:env.MANIFEST_INBOX,
+          authorize:req=>verifyStageManifestCapability(req,env,Math.floor(Date.now()/1000),"owner-pilot"),
+          evidencePolicy:hostedPolicy});
+      }
+      return json({error:"not_found"},404);
+    }
+    if (env.BLOCKTOK_MANIFEST_LOCAL_STAGE!=="enabled") return json({error:"not_found"},404);
     if (path==="/api/blocktok/v1/policy" && request.method==="GET") {
       if (!await authorize(request,env.MANIFEST_STAGE_ISSUER_KEY)) return json({error:"unauthorized"},401);
       const query=new URL(request.url).searchParams;
@@ -75,6 +102,6 @@ export default {
     return json({error:"not_found"},404);
   },
   async scheduled(event,env){
-    if (env.BLOCKTOK_MANIFEST_LOCAL_STAGE==="enabled") await runStub(env).run(event.scheduledTime);
+    if (hosted(env)||env.BLOCKTOK_MANIFEST_LOCAL_STAGE==="enabled") await runStub(env).run(event.scheduledTime);
   }
 };

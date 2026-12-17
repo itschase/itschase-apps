@@ -36,10 +36,10 @@ function configured(env){
 const hmac=env=>crypto.subtle.importKey("raw",unbase64(env.MANIFEST_STAGE_CAPABILITY_KEY),
   {name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);
 
-export async function issueStageManifestPolicy(env,version,preview,now=Math.floor(Date.now()/1000)) {
+export async function issueStageManifestPolicy(env,version,preview,now=Math.floor(Date.now()/1000), pilotScope=null) {
   const expected=configured(env);
   if(!expected || expected.version!==version || String(expected.preview)!==preview) return null;
-  const grant={aud:audience,v:version,b:expected.preview,iat:now,exp:now+ttl,nonce:crypto.randomUUID()};
+  const grant={aud:audience,v:version,b:expected.preview,iat:now,exp:now+ttl,nonce:crypto.randomUUID(),scope:pilotScope};
   const claims=b64url(enc.encode(JSON.stringify(grant)));
   const mac=await crypto.subtle.sign("HMAC",await hmac(env),enc.encode(claims));
   const policy={version,preview:expected.preview,schemaVersion:1,policyVersion:1,receiver:STAGE_RECEIVER,
@@ -52,7 +52,7 @@ export async function issueStageManifestPolicy(env,version,preview,now=Math.floo
     payload:base64(enc.encode(json)),signature:base64(p256SignatureToDER(p1363))}};
 }
 
-export async function verifyStageManifestCapability(request,env,now=Math.floor(Date.now()/1000)) {
+export async function verifyStageManifestCapability(request,env,now=Math.floor(Date.now()/1000), pilotScope=null) {
   const expected=configured(env);
   const header=request.headers.get("Authorization")??"";
   if(!expected||header.length>768||!header.startsWith("Bearer "))return false;
@@ -63,6 +63,6 @@ export async function verifyStageManifestCapability(request,env,now=Math.floor(D
     const c=JSON.parse(dec.decode(unbase64(match[1])));
     return c.aud===audience&&c.v===expected.version&&c.b===expected.preview&&
       Number.isSafeInteger(c.iat)&&Number.isSafeInteger(c.exp)&&c.exp-c.iat===ttl&&
-      c.iat<=now&&now<c.exp;
+      c.iat<=now&&now<c.exp&&c.scope===pilotScope;
   }catch{return false;}
 }

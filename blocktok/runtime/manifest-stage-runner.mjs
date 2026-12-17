@@ -65,7 +65,7 @@ export async function loadOrSealSnapshot(bucket,runId,cutoff,{maxListings=20_000
   return winner.json();
 }
 
-async function readPart(bucket,batch,part,previousPolicy,evidencePolicy,accumulator) {
+async function readPart(bucket,batch,part,previousPolicy,evidencePolicy,accumulator,requireFixture) {
   const obj=await bucket.get(part.key);
   if (!obj || obj.size!==part.size) throw new Error("Missing sealed part");
   const bytes=new Uint8Array(await obj.arrayBuffer());
@@ -76,7 +76,7 @@ async function readPart(bucket,batch,part,previousPolicy,evidencePolicy,accumula
       (previousPolicy!==null && doc.policyVersion!==previousPolicy)) throw new Error("Invalid sealed batch");
   for (const item of doc.records) {
     if (Object.keys(item??{}).sort().join(",")!=="discoveredAt,reasonCode,source,type,username" ||
-        !["auto","manual"].includes(item.source) || !/^fixture_[a-z0-9_]+$/.test(item.username) ||
+        !["auto","manual"].includes(item.source) || (requireFixture&&!/^fixture_[a-z0-9_]+$/.test(item.username)) ||
         evidencePolicy(doc.policyVersion,item.type,item.source,item.reasonCode)!==true || !accumulator.add(item))
       throw new Error("Sealed record no longer valid");
   }
@@ -108,7 +108,7 @@ function pending(snapshot,phase,details={}) {
     conflicted:snapshot.conflicted,deferred:snapshot.deferred,...details};
 }
 
-export async function runManifestStage({bucket,db,runId,cutoff,evidencePolicy,
+export async function runManifestStage({bucket,db,runId,cutoff,evidencePolicy,requireFixture=true,
   limits:{sliceParts=32,sliceBytes=2*1024*1024,finalUnique=300_000,markersPerStep=64}={}}) {
   if (!Number.isSafeInteger(sliceParts) || sliceParts<1 || sliceParts>32 ||
       !Number.isSafeInteger(sliceBytes) || sliceBytes<1 || sliceBytes>2*1024*1024 ||
@@ -138,7 +138,7 @@ export async function runManifestStage({bucket,db,runId,cutoff,evidencePolicy,
       while (next.batch<snapshot.batches.length) {
         const batch=snapshot.batches[next.batch], part=batch.parts[next.part];
         if (parts>=sliceParts || bytes+part.size>sliceBytes) break;
-        next.policy=await readPart(bucket,batch,part,next.policy,evidencePolicy,accumulated);
+        next.policy=await readPart(bucket,batch,part,next.policy,evidencePolicy,accumulated,requireFixture);
         next.part++;parts++;bytes+=part.size;
         if (next.part===batch.parts.length) {next.batch++;next.part=0;next.policy=null;}
       }
