@@ -24,7 +24,7 @@ import {
   cmsStore,
   type CmsStore
 } from "./server/cmsStore";
-import { type PolicyAudit, type PolicyState, type SamplePage, type Channels, validWrite } from "./blocktok/shared/config";
+import { type PolicyAudit, type PolicyState, type SamplePage, type Channels, CATALOG_INTAKE_STATUS, validWrite } from "./blocktok/shared/config";
 import { workerBridge } from "./blocktok/server/workerBridge";
 
 const DISCORD_AUTHORIZE_URL = "https://discord.com/oauth2/authorize";
@@ -678,7 +678,7 @@ export function createApp(deps: AppDependencies = {}) {
         ]);
         res.json({
           ...policy, channels, auditLog, managed: true, policyReadOnly: false,
-          latestVersions, releasedBuilds,
+          latestVersions, releasedBuilds, catalogIntake: CATALOG_INTAKE_STATUS,
           bindings: deps.managedBlockTok.bindings()
         });
       } catch {
@@ -687,7 +687,7 @@ export function createApp(deps: AppDependencies = {}) {
       return;
     }
     const snapshot = await bridge.getAdminSnapshot();
-    res.json({ ...snapshot, policyReadOnly: deps.blockTokConsoleReadOnly === true });
+    res.json({ ...snapshot, policyReadOnly: deps.blockTokConsoleReadOnly === true, catalogIntake: CATALOG_INTAKE_STATUS });
   });
 
   app.get("/api/admin/blocktok/checks", async (req, res) => {

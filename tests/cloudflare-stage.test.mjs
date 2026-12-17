@@ -333,6 +333,10 @@ test("Cloudflare runtime keeps OAuth state, session, published revisions and med
   assert.equal((await call("/api/admin/blocktok/status")).status, 401);
   assert.equal((await call(config, { method:"PUT" })).status,401);
   const old = await status();
+  assert.deepEqual(old.catalogIntake, {
+    state:"staging_only", acceptingUploads:false, method:"POST", path:"/api/blocktok/v1/manifest/parts"
+  });
+  assert.equal((await call(old.catalogIntake.path, {method:"POST"})).status,404);
   assert.equal(old.revision,1);
   assert.deepEqual(old.allowlist,[]);
   assert.deepEqual(old.channels,{ stable:"latest",preview:"latest" });

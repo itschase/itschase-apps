@@ -1,9 +1,9 @@
 import * as React from "react";
-import { CheckCircle2, Plus, RefreshCw, Trash2, AlertTriangle } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, Plus, RefreshCw, Trash2, AlertTriangle } from "lucide-react";
 import { api, type BlockTokAdminStatusResponse } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label, Separator, Switch } from "@/components/ui/controls";
+import { Label, Switch } from "@/components/ui/controls";
 import {
   Dialog,
   DialogContent,
@@ -16,10 +16,28 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { RELEASE_TAG, type Channels } from "../shared/config";
 import { toast } from "sonner";
 import { VersionChecks } from "./VersionChecks";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+const sections = [
+  ["overview", "Overview"], ["receivers", "Receivers"], ["version-checks", "Version checks"],
+  ["history", "Config history"], ["configuration", "Configuration"]
+] as const;
+
+function activeSection() {
+  const tab = new URLSearchParams(window.location.search).get("tab");
+  return sections.some(([key]) => key === tab) ? tab! : "overview";
+}
 
 const PAIR_REGEX = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7}):(0|[1-9]\d{0,7})$/;
 
 export function BlockTokConsole() {
+  const [tab, setTab] = React.useState(activeSection);
+  const changeTab = (next: string) => {
+    setTab(next);
+    const url = new URL(window.location.href);
+    if (next === "overview") url.searchParams.delete("tab"); else url.searchParams.set("tab", next);
+    window.history.replaceState(window.history.state, "", url);
+  };
   const [status, setStatus] = React.useState<BlockTokAdminStatusResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [checksRevision, setChecksRevision] = React.useState(0);
@@ -145,6 +163,8 @@ export function BlockTokConsole() {
     }
   };
 
+  const dirty = hasAllowlistDiff || hasChannelDiff;
+
   if (loading && !status) {
     return (
       <div className="py-12 text-sm text-muted-foreground">Loading BlockTok diagnostics and policy...</div>
@@ -152,177 +172,70 @@ export function BlockTokConsole() {
   }
 
   if (!status) {
-    return <div className="py-12 text-sm text-muted-foreground">Unable to load BlockTok status.</div>;
+    return <div className="flex items-center gap-3 py-12 text-sm text-muted-foreground" role="alert">
+      <span>Unable to load BlockTok status.</span>
+      <Button variant="outline" size="sm" onClick={load}>Retry</Button>
+    </div>;
   }
 
   return (
-    <div className="space-y-12 pb-12">
+    <div className="space-y-6 pb-12">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">BlockTok</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Choose which builds can upload opted-in diagnostics. Stable updates follow GitHub automatically.
+            Manage diagnostic upload eligibility, update channels, and receiver status.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => { void load(); setChecksRevision(n => n + 1); }} disabled={loading}>
+        <Button variant="outline" size="sm" onClick={() => { void load(); setChecksRevision(n => n + 1); }} disabled={loading || dirty || saving} title={dirty ? "Save or discard edits before refreshing" : undefined}>
           <RefreshCw className={loading ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
           Refresh
         </Button>
       </div>
 
-      {status.policyReadOnly && <p className="text-sm text-muted-foreground">Read-only. Live log collection settings aren’t editable here yet.</p>}
-      {status.managed && <section className="space-y-4" aria-labelledby="blocktok-links">
-        <h2 id="blocktok-links" className="text-sm font-semibold">Configuration links</h2>
-        <div className="grid gap-3 md:grid-cols-2">
-          {([
-            ["Version check", "/api/blocktok/v1/policy?version=" + (status.latestVersions.stable?.tag_name.slice(1) ?? status.allowlist.find(pair => pair.endsWith(":0"))?.split(":")[0] ?? "0.0.0") + "&preview=0"],
-            ["Preview update feed", "/api/blocktok/v1/update/preview"],
-            ["Diagnostics readiness", "/api/blocktok/v3/diagnostics"],
-            ["GitHub release list", "https://github.com/itschase/BlockTok/releases"]
-          ] as const).map(([label, path]) => <a key={label} href={path} target="_blank" rel="noreferrer"
-            className="block rounded-lg border border-border bg-card px-4 py-3 focus-visible:ring-2 hover:bg-accent">
-            <span className="block text-sm font-medium">{label} <span aria-hidden="true">↗</span></span>
-            <span className="block break-all font-mono text-xs text-muted-foreground">{path}</span>
-          </a>)}
+      {status.policyReadOnly && <p className="text-sm text-muted-foreground">Read-only. Live settings cannot be changed here.</p>}
+      {dirty && <div className="sticky top-2 z-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-3 shadow-sm">
+        <p className="text-sm font-medium" role="status">Unsaved BlockTok settings</p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" disabled={saving} onClick={() => {
+            setDraftPairs(status.allowlist); setDraftDenied(status.denied ?? []);
+            if (status.channels) setDraftChannels(status.channels);
+            setPairError(null);
+          }}>Discard edits</Button>
+          <Button size="sm" disabled={invalidTag || saving || status.policyReadOnly} onClick={() => setConfirmOpen(true)}>
+            Review and save
+          </Button>
         </div>
-      </section>}
-      {/* Release channels */}
-      <section className="space-y-4">
-        <h2 className="text-sm font-semibold text-foreground">Verified release channels</h2>
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="rounded-lg border border-border bg-card p-5 space-y-2">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>Stable channel (preview 0)</span>
-              <span className="font-mono tabular-nums">
-                {status.latestVersions.stable ? status.latestVersions.stable.tag_name : status.channels?.stable === "off" ? "Paused" : "Unavailable"}
-              </span>
-            </div>
-            {status.latestVersions.stable ? (
-              <>
-                <p className="font-mono text-xs text-neutral-300 truncate">
-                  SHA-256: {status.latestVersions.stable.sha256}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Automatic uploads:{" "}
-                  <span className="text-foreground">
-                    {isOn(
-                      `${status.latestVersions.stable.tag_name.replace(/^v/, "")}:0`, false
-                    )
-                      ? "Eligible"
-                      : "Disabled"}
-                  </span>
-                </p>
-              </>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                GitHub release lookup returned no verified stable release.
-              </p>
-            )}
+        {invalidTag && <p className="basis-full text-xs text-amber-300">Fix the preview release tag in Configuration before saving.</p>}
+      </div>}
+      <Tabs value={tab} onValueChange={changeTab} activationMode="manual" className="space-y-5">
+        <div className="overflow-x-auto pb-1">
+          <TabsList aria-label="BlockTok management">
+            {sections.map(([key, label]) => <TabsTrigger key={key} value={key}>{label}</TabsTrigger>)}
+          </TabsList>
+        </div>
+        <TabsContent value="overview" className="space-y-7">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            <OverviewStatus title="Stable channel" value={status.latestVersions.stable?.tag_name ?? "Unavailable"}
+              detail="Follows the latest verified GitHub release." />
+            <OverviewStatus title="Diagnostics publishing"
+              value={status.bindings.durablePublisher && status.bindings.githubTokenConfigured ? "Configured" : "Not fully configured"}
+              detail="For opted-in diagnostics only. See Receivers for configuration details." />
+            <OverviewStatus title="Creator username intake" value={status.catalogIntake?.acceptingUploads === false ? "Not live" : "Status unavailable"}
+              detail="Separate from diagnostics. See Receivers for the Apps endpoint and staging status." />
           </div>
-
-          <div className="rounded-lg border border-border bg-card p-5 space-y-2">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>Preview channel</span>
-              <span className="font-mono tabular-nums">
-                {status.latestVersions.preview ? status.latestVersions.preview.tag_name : status.channels?.preview === "off" ? "Paused" : "None verified"}
-              </span>
-            </div>
-            {status.latestVersions.preview ? (
-              <>
-                <p className="font-mono text-xs text-neutral-300 truncate">
-                  SHA-256: {status.latestVersions.preview.sha256}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Build number:{" "}
-                  <span className="font-mono text-foreground tabular-nums">
-                    {status.latestVersions.preview.preview_build}
-                  </span>
-                </p>
-              </>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                No active prerelease candidate currently verified.
-              </p>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {status.managed && <section className="space-y-4" aria-labelledby="offer-settings">
-        <div>
-          <h2 className="text-sm font-semibold" id="offer-settings">App update settings</h2>
-          <p className="text-xs text-muted-foreground">Stable always uses GitHub’s latest verified stable release. You can manage preview offers separately.</p>
-        </div>
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-3 rounded-lg border border-border bg-card p-4">
-            <p className="text-xs font-medium">Stable offer</p>
-            <p className="text-sm">Follow GitHub <span className="ml-2 text-xs text-muted-foreground">Automatic</span></p>
-          </div>
-          {(["preview"] as const).map(name => {
-            const setting = draftChannels[name];
-            const mode = setting === "latest" || setting === "off" ? setting : "pin";
-            const bad = mode === "pin" && !RELEASE_TAG[name].test(setting);
-            const field = "blocktok-" + name;
-            return <div key={name} className="space-y-3 rounded-lg border border-border bg-card p-4">
-              <Label id={field + "-label"} htmlFor={field} className="capitalize">{name} offer</Label>
-              <Select value={mode} onValueChange={value => setDraftChannels(prev => ({
-                ...prev, [name]: value === "pin" ? (status.latestVersions[name]?.tag_name ?? "") : value
-              }))}>
-                <SelectTrigger id={field} aria-labelledby={field + "-label"}><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="latest">Follow GitHub</SelectItem>
-                  <SelectItem value="pin">Pin a release</SelectItem>
-                  <SelectItem value="off">Pause updates</SelectItem>
-                </SelectContent>
-              </Select>
-              {mode === "pin" && <div className="space-y-2">
-                <Label htmlFor={field + "-tag"}>GitHub release tag</Label>
-                <Input id={field + "-tag"} maxLength={50} className="font-mono" aria-invalid={bad}
-                  aria-describedby={field + "-hint"} value={setting} onChange={e => {
-                    const value = e.target.value.trim();
-                    setDraftChannels(prev => ({ ...prev, [name]: value }));
-                  }} />
-                <p id={field + "-hint"} className={bad ? "text-xs text-red-300" : "text-xs text-muted-foreground"}>
-                  Format: v2.0.0-preview.1
-                </p>
-              </div>}
-            </div>;
-          })}
-        </div>
-      </section>}
-
-      <Separator />
-
-      {/* Automatic diagnostics editor with before/after diff */}
-      <section className="space-y-5">
+          {/* Automatic diagnostics editor with before/after diff */}
+      <section aria-labelledby="automatic-diag" className="space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h2 className="text-sm font-semibold text-foreground">
+            <h2 id="automatic-diag" className="text-base font-semibold text-foreground">
               Automatic diagnostic uploads
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
               The latest stable build is on by default. Newer test builds appear automatically after a version check if their iOS build passed in the BlockTok repository. Switch off a build to stop automatic uploads. Users still have to opt in; manual reports are unaffected.
             </p>
           </div>
-          {(hasAllowlistDiff || hasChannelDiff) && (
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setDraftPairs(status.allowlist);
-                  setDraftDenied(status.denied ?? []);
-                  if (status.channels) setDraftChannels(status.channels);
-                  setPairError(null);
-                }}
-              >
-                Reset
-              </Button>
-              <Button size="sm" disabled={invalidTag} onClick={() => setConfirmOpen(true)}>
-                Review and save
-              </Button>
-            </div>
-          )}
+
         </div>
 
           {status.managed && !status.policyReadOnly && (
@@ -427,6 +340,7 @@ export function BlockTokConsole() {
                   </div>
                   <button
                     type="button"
+                    disabled={status.policyReadOnly || saving}
                     aria-label={`Remove ${pair}`}
                     onClick={() => setDraftPairs((prev) => prev.filter((p) => p !== pair))}
                     className="rounded p-1 text-muted-foreground hover:bg-neutral-800 hover:text-red-300 cursor-pointer"
@@ -446,11 +360,60 @@ export function BlockTokConsole() {
           </p>
         )}
       </section>
-
-      <Separator />
-
-        {status.managed && <VersionChecks key={checksRevision}
-          canEnable={pair => !status.policyReadOnly && !saving && PAIR_REGEX.test(pair) && !isOn(pair, true)}
+        </TabsContent>
+        <TabsContent value="receivers" className="space-y-7">
+          <section aria-labelledby="blocktok-catalog-receiver" className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 id="blocktok-catalog-receiver" className="text-sm font-semibold">Creator username intake</h2>
+              <span className="rounded-full border border-border bg-card px-2 py-0.5 text-xs text-muted-foreground">
+                {status.catalogIntake?.state === "staging_only" ? "Local staging only" : "Status unavailable"}
+              </span>
+            </div>
+            <div className="space-y-2 rounded-lg border border-border bg-card p-4">
+              <p className="text-sm text-muted-foreground">This receiver is separate from diagnostic reports. It is intended for verified Shop and Series records sent by BlockTok directly to Apps.</p>
+              {status.catalogIntake && <p className="break-all font-mono text-xs">{status.catalogIntake.method} {status.catalogIntake.path}</p>}
+              <p className="text-xs text-muted-foreground">{status.catalogIntake?.state === "staging_only" ? "Live username uploads are not enabled. Local staging uses test data only; no live receipts, counts, or usernames are displayed here." : "This Apps build did not report the catalog receiver state."}</p>
+              <a className="inline-flex items-center gap-1 text-xs font-medium underline underline-offset-4 focus-visible:ring-2"
+                href="https://github.com/itschase/BlockTok/blob/main/docs/blocktok-storing-known-accounts.md"
+                target="_blank" rel="noopener noreferrer">Catalog intake spec <ArrowUpRight aria-hidden="true" className="size-3" /></a>
+            </div>
+          </section>
+          {/* Diagnostic delivery & parity status */}
+      <section className="space-y-4">
+        <h2 className="text-sm font-semibold text-foreground">Diagnostics receiver status</h2>
+        <div className="rounded-lg border border-border bg-card p-5 space-y-4 text-xs">
+          <div className="grid gap-3 sm:grid-cols-2">
+            {[
+              ["REPORTS KV binding", status.bindings.reportsKv],
+              ["REPORT_LIMIT rate limiter", status.bindings.rateLimiter],
+              ["BLOCKTOK_REPORT_PUBLISHER DO", status.bindings.durablePublisher],
+              ["GITHUB_ISSUE_CREATE_TOKEN", status.bindings.githubTokenConfigured],
+              ["REVIEW_KEY", status.bindings.reviewKeyConfigured],
+              ["PRIVATE_TICKET_KEY", status.bindings.privateTicketKeyConfigured]
+            ].map(([name, ok]) => (
+              <div key={String(name)} className="flex items-center justify-between border-b border-border/60 pb-2">
+                <span className="font-mono text-neutral-300">{name}</span>
+                {ok ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-400">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Active
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-amber-400">
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    Unset
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+          {!status.managed && <p className="text-muted-foreground">{status.parityNote}</p>}
+        </div>
+      </section>
+        </TabsContent>
+        <TabsContent value="version-checks" className="space-y-7">
+          {status.managed && <VersionChecks key={checksRevision}
+          canEnable={pair => !status.policyReadOnly && !saving && !invalidTag && PAIR_REGEX.test(pair) && !isOn(pair, true)}
           onEnable={pair => { if (stageUploadPair(pair)) setConfirmOpen(true); }} />}
 
       {/* Local-only request counts */}
@@ -518,43 +481,9 @@ export function BlockTokConsole() {
           </div>
         )}
       </section>}
-
-      <Separator />
-
-      {/* Diagnostic delivery & parity status */}
-      <section className="space-y-4">
-        <h2 className="text-sm font-semibold text-foreground">Diagnostics receiver</h2>
-        <div className="rounded-lg border border-border bg-card p-5 space-y-4 text-xs">
-          <div className="grid gap-3 sm:grid-cols-2">
-            {[
-              ["REPORTS KV binding", status.bindings.reportsKv],
-              ["REPORT_LIMIT rate limiter", status.bindings.rateLimiter],
-              ["BLOCKTOK_REPORT_PUBLISHER DO", status.bindings.durablePublisher],
-              ["GITHUB_ISSUE_CREATE_TOKEN", status.bindings.githubTokenConfigured],
-              ["REVIEW_KEY", status.bindings.reviewKeyConfigured],
-              ["PRIVATE_TICKET_KEY", status.bindings.privateTicketKeyConfigured]
-            ].map(([name, ok]) => (
-              <div key={String(name)} className="flex items-center justify-between border-b border-border/60 pb-2">
-                <span className="font-mono text-neutral-300">{name}</span>
-                {ok ? (
-                  <span className="inline-flex items-center gap-1 text-emerald-400">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Active
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 text-amber-400">
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                    Unset
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
-          {!status.managed && <p className="text-muted-foreground">{status.parityNote}</p>}
-        </div>
-      </section>
-
-      {/* Audit log */}
+        </TabsContent>
+        <TabsContent value="history" className="space-y-7">
+          {/* Audit log */}
       <section className="space-y-3">
         <h2 className="text-sm font-semibold text-foreground">Configuration history</h2>
         {status.auditLog.length === 0 ? (
@@ -586,6 +515,129 @@ export function BlockTokConsole() {
           </div>
         )}
       </section>
+        </TabsContent>
+        <TabsContent value="configuration" className="space-y-7">
+          {status.managed && <section className="space-y-4" aria-labelledby="blocktok-links">
+        <h2 id="blocktok-links" className="text-sm font-semibold">Configuration links</h2>
+        <div className="grid gap-3 md:grid-cols-2">
+          {([
+            ["Version check", "/api/blocktok/v1/policy?version=" + (status.latestVersions.stable?.tag_name.slice(1) ?? status.allowlist.find(pair => pair.endsWith(":0"))?.split(":")[0] ?? "0.0.0") + "&preview=0"],
+            ["Preview update feed", "/api/blocktok/v1/update/preview"],
+            ["Diagnostics readiness", "/api/blocktok/v3/diagnostics"],
+            ["GitHub release list", "https://github.com/itschase/BlockTok/releases"]
+          ] as const).map(([label, path]) => <a key={label} href={path} target="_blank" rel="noreferrer"
+            className="block rounded-lg border border-border bg-card px-4 py-3 focus-visible:ring-2 hover:bg-accent">
+            <span className="block text-sm font-medium">{label} <span aria-hidden="true">↗</span></span>
+            <span className="block break-all font-mono text-xs text-muted-foreground">{path}</span>
+          </a>)}
+        </div>
+      </section>}
+      {/* Release channels */}
+      <section className="space-y-4">
+        <h2 className="text-sm font-semibold text-foreground">Verified release channels</h2>
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="rounded-lg border border-border bg-card p-5 space-y-2">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Stable channel (preview 0)</span>
+              <span className="font-mono tabular-nums">
+                {status.latestVersions.stable ? status.latestVersions.stable.tag_name : status.channels?.stable === "off" ? "Paused" : "Unavailable"}
+              </span>
+            </div>
+            {status.latestVersions.stable ? (
+              <>
+                <p className="font-mono text-xs text-neutral-300 truncate">
+                  SHA-256: {status.latestVersions.stable.sha256}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Automatic uploads:{" "}
+                  <span className="text-foreground">
+                    {isOn(
+                      `${status.latestVersions.stable.tag_name.replace(/^v/, "")}:0`, false
+                    )
+                      ? "Eligible"
+                      : "Disabled"}
+                  </span>
+                </p>
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                GitHub release lookup returned no verified stable release.
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-border bg-card p-5 space-y-2">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Preview channel</span>
+              <span className="font-mono tabular-nums">
+                {status.latestVersions.preview ? status.latestVersions.preview.tag_name : status.channels?.preview === "off" ? "Paused" : "None verified"}
+              </span>
+            </div>
+            {status.latestVersions.preview ? (
+              <>
+                <p className="font-mono text-xs text-neutral-300 truncate">
+                  SHA-256: {status.latestVersions.preview.sha256}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Build number:{" "}
+                  <span className="font-mono text-foreground tabular-nums">
+                    {status.latestVersions.preview.preview_build}
+                  </span>
+                </p>
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                No active prerelease candidate currently verified.
+              </p>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {status.managed && <section className="space-y-4" aria-labelledby="offer-settings">
+        <div>
+          <h2 className="text-sm font-semibold" id="offer-settings">App update settings</h2>
+          <p className="text-xs text-muted-foreground">Stable always uses GitHub’s latest verified stable release. You can manage preview offers separately.</p>
+        </div>
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="space-y-3 rounded-lg border border-border bg-card p-4">
+            <p className="text-xs font-medium">Stable offer</p>
+            <p className="text-sm">Follow GitHub <span className="ml-2 text-xs text-muted-foreground">Automatic</span></p>
+          </div>
+          {(["preview"] as const).map(name => {
+            const setting = draftChannels[name];
+            const mode = setting === "latest" || setting === "off" ? setting : "pin";
+            const bad = mode === "pin" && !RELEASE_TAG[name].test(setting);
+            const field = "blocktok-" + name;
+            return <div key={name} className="space-y-3 rounded-lg border border-border bg-card p-4">
+              <Label id={field + "-label"} htmlFor={field} className="capitalize">{name} offer</Label>
+              <Select value={mode} disabled={saving || status.policyReadOnly} onValueChange={value => setDraftChannels(prev => ({
+                ...prev, [name]: value === "pin" ? (status.latestVersions[name]?.tag_name ?? "") : value
+              }))}>
+                <SelectTrigger id={field} aria-labelledby={field + "-label"}><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="latest">Follow GitHub</SelectItem>
+                  <SelectItem value="pin">Pin a release</SelectItem>
+                  <SelectItem value="off">Pause updates</SelectItem>
+                </SelectContent>
+              </Select>
+              {mode === "pin" && <div className="space-y-2">
+                <Label htmlFor={field + "-tag"}>GitHub release tag</Label>
+                <Input id={field + "-tag"} disabled={saving || status.policyReadOnly} maxLength={50} className="font-mono" aria-invalid={bad}
+                  aria-describedby={field + "-hint"} value={setting} onChange={e => {
+                    const value = e.target.value.trim();
+                    setDraftChannels(prev => ({ ...prev, [name]: value }));
+                  }} />
+                <p id={field + "-hint"} className={bad ? "text-xs text-red-300" : "text-xs text-muted-foreground"}>
+                  Format: v2.0.0-preview.1
+                </p>
+              </div>}
+            </div>;
+          })}
+        </div>
+      </section>}
+        </TabsContent>
+      </Tabs>
 
       {/* Before / After Diff Confirmation Dialog */}
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
@@ -640,7 +692,7 @@ export function BlockTokConsole() {
             <Button variant="outline" onClick={() => setConfirmOpen(false)}>
               Cancel
             </Button>
-            <Button disabled={saving || status.policyReadOnly} onClick={handleConfirmAllowlist}>
+            <Button disabled={saving || status.policyReadOnly || invalidTag} onClick={handleConfirmAllowlist}>
               {saving ? "Applying..." : "Confirm change"}
             </Button>
           </DialogFooter>
@@ -648,4 +700,13 @@ export function BlockTokConsole() {
       </Dialog>
     </div>
   );
+}
+
+
+function OverviewStatus({ title, value, detail }: { title: string; value: string; detail: string }) {
+  return <div className="min-w-0 space-y-2 rounded-lg border border-border bg-card p-4">
+    <p className="text-xs font-medium text-muted-foreground">{title}</p>
+    <p className="break-words text-base font-semibold">{value}</p>
+    <p className="text-xs leading-relaxed text-muted-foreground">{detail}</p>
+  </div>;
 }

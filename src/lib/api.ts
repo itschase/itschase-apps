@@ -1,4 +1,4 @@
-import type { Channels, PolicyWrite, SamplePage, PolicyAudit } from "../../blocktok/shared/config";
+import type { Channels, PolicyWrite, SamplePage, PolicyAudit, CatalogIntakeStatus } from "../../blocktok/shared/config";
 import type { PageDocument, PageRevision, PublicPagePayload, PublicSitePayload } from "@shared/cmsTypes";
 
 export interface AuthStatusResponse {
@@ -94,6 +94,7 @@ export interface BlockTokAdminStatusResponse {
     issueQueueKeyConfigured: boolean;
   };
   parityNote: string;
+  catalogIntake?: CatalogIntakeStatus;
 }
 
 export class ApiError extends Error {
