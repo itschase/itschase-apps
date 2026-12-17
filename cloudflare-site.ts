@@ -118,6 +118,11 @@ const app = createApp({
     return notifications(bindings).admin(...args);
   },
   ...dependencies, useLocalReceiver: false,
+  blockTokCatalogInbox: query => {
+    const pilot = bindings.BLOCKTOK_CATALOG_PILOT;
+    if (!pilot) return Promise.resolve(Response.json({error:"intake_unavailable"},{status:503}));
+    return pilot.fetch("https://catalog.internal/internal/manifest/inbox" + query);
+  },
   managedBlockTok: {
     catalog: () => catalogStatus(bindings),
     get: () => getPolicy(bindings),

@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { RELEASE_TAG, type Channels } from "../shared/config";
 import { toast } from "sonner";
 import { VersionChecks } from "./VersionChecks";
+import { CatalogInbox } from "./CatalogInbox";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const sections = [
@@ -378,6 +379,7 @@ export function BlockTokConsole() {
                 target="_blank" rel="noopener noreferrer">Catalog intake spec <ArrowUpRight aria-hidden="true" className="size-3" /></a>
             </div>
           </section>
+          <CatalogInbox />
           {/* Diagnostic delivery & parity status */}
       <section className="space-y-4">
         <h2 className="text-sm font-semibold text-foreground">Diagnostics receiver status</h2>

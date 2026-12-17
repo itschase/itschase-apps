@@ -90,8 +90,21 @@ test("Discord OAuth enforces ADMIN_DISCORD_USER_ID, single-use state, cookie att
     return realFetch(url, init);
   });
 
-  const srv = await startTestServer({ store: createCmsStore(), bridge: createWorkerBridge("") });
+  let catalogCalls = 0;
+  const rawCatalog = '{ "records": [] }';
+  const srv = await startTestServer({ store: createCmsStore(), bridge: createWorkerBridge(""),
+    blockTokCatalogInbox: async (query) => {
+      catalogCalls++;
+      assert.equal(query, "?view=raw");
+      return new Response(rawCatalog, {headers:{"Content-Type":"application/json",
+        "Content-Disposition":"attachment", "Cache-Control":"private, no-store"}});
+    }
+  });
   t.after(() => srv.close());
+
+  const catalogRoute = srv.baseUrl + "/api/admin/blocktok/catalog-inbox?view=raw";
+  assert.equal((await fetch(catalogRoute)).status,401);
+  assert.equal(catalogCalls,0);
 
   // Unauthenticated admin access is denied
   assert.equal((await fetch(`${srv.baseUrl}/api/admin/pages`)).status, 401);
@@ -134,6 +147,15 @@ test("Discord OAuth enforces ADMIN_DISCORD_USER_ID, single-use state, cookie att
   assert.equal(sessionRaw.includes("Partitioned"), false);
 
   const sessionCookie = sessionRaw.split(";")[0];
+
+  const inbox = await fetch(catalogRoute, {headers:{Cookie:sessionCookie}});
+  assert.equal(inbox.status,200);
+  assert.match(inbox.headers.get("cache-control") ?? "",/no-store/);
+  assert.equal(inbox.headers.get("content-disposition"),"attachment");
+  assert.equal(await inbox.text(),rawCatalog);
+  assert.equal(catalogCalls,1);
+  assert.equal((await fetch(srv.baseUrl + "/internal/manifest/inbox",{headers:{Cookie:sessionCookie}})).status,404);
+  assert.equal(catalogCalls,1);
 
   // Missing or cross-origin mutations blocked by CSRF Origin check
   const noOriginPost = await fetch(`${srv.baseUrl}/api/admin/pages`, {

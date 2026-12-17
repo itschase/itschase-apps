@@ -54,6 +54,7 @@ export interface AppDependencies {
   auth?: AuthStore;
   useLocalReceiver?: boolean;
   blockTokConsoleReadOnly?: boolean;
+  blockTokCatalogInbox?: (query: string) => Promise<Response>;
   managedBlockTok?: {
     catalog?: () => Promise<CatalogIntakeStatus>;
     get: () => Promise<PolicyState>;
@@ -663,6 +664,24 @@ export function createApp(deps: AppDependencies = {}) {
       const result=await deps.notifications(req.method==="GET"?"read":req.body?.action,req.body||{},session.user.id);
       res.status("error" in result?400:200).json(result);
     }catch{res.status(503).json({error:"Notifier storage unavailable"})}
+  });
+
+  app.get("/api/admin/blocktok/catalog-inbox", async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    if (!await requireAdmin(req, res)) return;
+    const query = new URL(req.originalUrl, "https://apps.invalid").search;
+    if (query.length > 2500) {
+      res.status(400).json({ error: "invalid_request" });
+      return;
+    }
+    try {
+      const response = await deps.blockTokCatalogInbox?.(query);
+      if (response) await sendWebResponse(response, res);
+      else res.status(503).json({ error: "intake_unavailable" });
+    } catch {
+      if (!res.headersSent) res.status(503).json({ error: "intake_unavailable" });
+      else res.destroy();
+    }
   });
 
   app.get("/api/admin/blocktok/status", async (req, res) => {
