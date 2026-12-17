@@ -368,13 +368,13 @@ export function BlockTokConsole() {
             <div className="flex flex-wrap items-center gap-2">
               <h2 id="blocktok-catalog-receiver" className="text-sm font-semibold">Creator username intake</h2>
               <span className="rounded-full border border-border bg-card px-2 py-0.5 text-xs text-muted-foreground">
-                {status.catalogIntake?.state === "staging_only" ? "Local staging only" : status.catalogIntake?.state === "owner_pilot" ? "Private test active" : status.catalogIntake?.state === "disabled" ? "Off" : "Status unavailable"}
+                {status.catalogIntake?.state === "staging_only" ? "Local staging only" : status.catalogIntake?.state === "public_release" ? "Live (1.3.5)" : status.catalogIntake?.state === "owner_pilot" ? "Private test active" : status.catalogIntake?.state === "disabled" ? "Off" : "Status unavailable"}
               </span>
             </div>
             <div className="space-y-2 rounded-lg border border-border bg-card p-4">
               <p className="text-sm text-muted-foreground">This receiver is separate from diagnostic reports. It is intended for verified Shop and Series records sent by BlockTok directly to Apps.</p>
               {status.catalogIntake && <p className="break-all font-mono text-xs">{status.catalogIntake.method} {status.catalogIntake.path}</p>}
-              <p className="text-xs text-muted-foreground">{status.catalogIntake?.state === "staging_only" ? "Live username uploads are not enabled. Local staging uses test data only." : status.catalogIntake?.state === "owner_pilot" ? "Only the authorized 1.3.5 test build on the approved network can send qualifying creator records. No TikTok API or catalog setting is required." : status.catalogIntake?.state === "disabled" ? "The private intake window is closed." : "This Apps build did not report the catalog receiver state."}</p>
+              <p className="text-xs text-muted-foreground">{status.catalogIntake?.state === "staging_only" ? "Live username uploads are not enabled. Local staging uses test data only." : status.catalogIntake?.state === "public_release" ? "BlockTok 1.3.5 sends qualifying creator records to the private inbox. Daily processing deduplicates them; the catalog does not trigger blocks." : status.catalogIntake?.state === "owner_pilot" ? "Only the authorized 1.3.5 test build on the approved network can send qualifying creator records. No TikTok API or catalog setting is required." : status.catalogIntake?.state === "disabled" ? "The private intake window is closed." : "This Apps build did not report the catalog receiver state."}</p>
               <a className="inline-flex items-center gap-1 text-xs font-medium underline underline-offset-4 focus-visible:ring-2"
                 href="https://github.com/itschase/BlockTok/blob/main/docs/blocktok-storing-known-accounts.md"
                 target="_blank" rel="noopener noreferrer">Catalog intake spec <ArrowUpRight aria-hidden="true" className="size-3" /></a>

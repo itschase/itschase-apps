@@ -101,8 +101,8 @@ async function catalogStatus(env: SiteEnv): Promise<CatalogIntakeStatus> {
   try {
     const r = await env.BLOCKTOK_CATALOG_PILOT.fetch("https://catalog.internal/internal/manifest/status");
     const s = await r.json() as {state?:string;acceptingUploads?:boolean};
-    if (r.ok && s.state === "owner_pilot" && s.acceptingUploads === true)
-      return {...CATALOG_INTAKE_STATUS,state:"owner_pilot",acceptingUploads:true};
+    if (r.ok && (s.state === "owner_pilot" || s.state === "public_release") && s.acceptingUploads === true)
+      return {...CATALOG_INTAKE_STATUS,state:s.state,acceptingUploads:true};
     if (r.ok && s.state === "disabled")
       return {...CATALOG_INTAKE_STATUS,state:"disabled"};
   } catch {}
