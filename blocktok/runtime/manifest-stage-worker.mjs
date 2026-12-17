@@ -2,10 +2,11 @@
 import { DurableObject } from "cloudflare:workers";
 import {receiveManifestPart} from "./manifest-intake.mjs";
 import {runManifestStage} from "./manifest-stage-runner.mjs";
+import {issueStageManifestPolicy,verifyStageManifestCapability} from "./manifest-stage-policy.mjs";
 
 const json=(body,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
 const stagePolicy=(v,t,src,r)=>v===1 && ["shop","series"].includes(t) &&
-  ["auto","manual"].includes(src) && r === "fixture_"+t;
+  ["auto","manual"].includes(src) && (r === "fixture_"+t || r === "native_"+t+"_binding");
 const authorize=async (request,secret)=>{
   const header=request.headers.get("Authorization")??"";
   if (typeof secret!=="string" || secret.length<32 || header.length>512 || !header.startsWith("Bearer ")) return false;
@@ -48,6 +49,19 @@ export default {
   async fetch(request,env){
     if (env.BLOCKTOK_MANIFEST_LOCAL_STAGE!=="enabled") return json({error:"not_found"},404);
     const path=new URL(request.url).pathname;
+    if (path==="/api/blocktok/v1/policy" && request.method==="GET") {
+      if (!await authorize(request,env.MANIFEST_STAGE_ISSUER_KEY)) return json({error:"unauthorized"},401);
+      const query=new URL(request.url).searchParams;
+      try {
+        if(query.getAll("version").length!==1||query.getAll("preview").length!==1)
+          return json({error:"invalid_version"},400);
+        const response=await issueStageManifestPolicy(env,query.get("version"),query.get("preview"));
+        return response?json(response):json({error:"unsupported_build"},403);
+      } catch {return json({error:"policy_unavailable"},503);}
+    }
+    if (path==="/api/blocktok/v1/manifest/parts")
+      return receiveManifestPart(request,{bucket:env.MANIFEST_INBOX,
+        authorize:req=>verifyStageManifestCapability(req,env),evidencePolicy:stagePolicy,isSynthetic:true});
     if (path==="/internal/blocktok/manifest/v1/parts")
       return receiveManifestPart(request,{bucket:env.MANIFEST_INBOX,
         authorize:req=>authorize(req,env.MANIFEST_STAGE_INGRESS_KEY),evidencePolicy:stagePolicy,

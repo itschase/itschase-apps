@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import {createHash} from "node:crypto";
+import {createHash,createPublicKey,randomBytes,verify} from "node:crypto";
 import {readFileSync,mkdtempSync} from "node:fs";
 import {createRequire} from "node:module";
 import {fileURLToPath,pathToFileURL} from "node:url";
 import test from "node:test";
 import {runManifestStage} from "../runtime/manifest-stage-runner.mjs";
+import {verifyStageManifestCapability} from "../runtime/manifest-stage-policy.mjs";
 
 const require=createRequire(import.meta.url);
 const {Miniflare,convertV4MiniflareOptions}=process.env.MINIFLARE_ENTRY
@@ -12,6 +13,7 @@ const {Miniflare,convertV4MiniflareOptions}=process.env.MINIFLARE_ENTRY
   : createRequire(require.resolve("wrangler/package.json"))("miniflare");
 
 const keyA="integration-fixture-only-ingress-key-01234";
+const keyIssuer="integration-fixture-only-issuer-key-123456";
 const keyB="integration-fixture-only-runner-key-012345";
 const origin="http://localhost";
 const intake=origin+"/internal/blocktok/manifest/v1/parts";
@@ -22,10 +24,15 @@ const bundle=fileURLToPath(new URL("../../.wrangler/blocktok-stage-bundle/manife
 
 async function fixture(t){
   const storage=mkdtempSync(".wrangler/blocktok-stage-test-");
+  const keys=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
+  const bindings={MANIFEST_STAGE_ISSUER_KEY:keyIssuer,MANIFEST_STAGE_CLIENT_VERSION:"1.3.4",
+    MANIFEST_STAGE_CLIENT_PREVIEW:"0",MANIFEST_STAGE_SIGNING_JWK:JSON.stringify(await crypto.subtle.exportKey("jwk",keys.privateKey)),
+    MANIFEST_STAGE_CAPABILITY_KEY:randomBytes(32).toString("base64url")};
+  const fixtureSigner={bindings,publicKey:await crypto.subtle.exportKey("jwk",keys.publicKey)};
   const start=()=>new Miniflare(convertV4MiniflareOptions({resourcePersistencePath:storage,workers:[{name:"manifest-stage-test", modules:true,scriptPath:bundle,compatibilityDate:"2026-12-12",
     d1Databases:{MANIFEST_DB:"manifest-test"},r2Buckets:{MANIFEST_INBOX:"inbox-test"},
     durableObjects:{MANIFEST_STAGE_RUNNER:{className:"ManifestStageRunner",useSQLite:true}},
-    bindings:{BLOCKTOK_MANIFEST_LOCAL_STAGE:"enabled",MANIFEST_STAGE_INGRESS_KEY:keyA,MANIFEST_STAGE_RUN_KEY:keyB}}]}));
+    bindings:{...bindings,BLOCKTOK_MANIFEST_LOCAL_STAGE:"enabled",MANIFEST_STAGE_INGRESS_KEY:keyA,MANIFEST_STAGE_RUN_KEY:keyB}}]}));
   let mf=start();
   t.after(()=>mf.dispose());
   const db=await mf.getD1Database("MANIFEST_DB");
@@ -34,7 +41,7 @@ async function fixture(t){
     await db.exec(sql.replace(/^--[^\n]*\n/gm,"").replace(/\n/g," "));
   }
   const bucket=await mf.getR2Bucket("MANIFEST_INBOX");
-  return {mf,db,bucket, async restart(){ await mf.dispose(); mf=start(); return {db:await mf.getD1Database("MANIFEST_DB"),bucket:await mf.getR2Bucket("MANIFEST_INBOX")}; }};
+  return {mf,db,bucket,fixtureSigner, async restart(){ await mf.dispose(); mf=start(); return {db:await mf.getD1Database("MANIFEST_DB"),bucket:await mf.getR2Bucket("MANIFEST_INBOX")}; }};
 }
 
 function part(mf,{id=idA,part=1,parts=1,username="fixture_alpha",key=keyA}={}){
@@ -163,4 +170,44 @@ test("private run-now admits one slice and the local alarm finishes it",async t=
   assert.equal(await count(db),0);
   for(let n=0;n<80 && await count(db)===0;n++) await new Promise(r=>setTimeout(r,125));
   assert.equal(await count(db),33);
+});
+
+test("approved version gets a signed policy and a short-lived upload capability",async t=>{
+  const {mf,db,fixtureSigner}=await fixture(t);
+  const policyUrl=origin+"/api/blocktok/v1/policy?version=1.3.4&preview=0";
+  const protectedHeaders={Authorization:"Bearer "+keyIssuer};
+  assert.equal((await mf.dispatchFetch(policyUrl)).status,401);
+  assert.equal((await mf.dispatchFetch(policyUrl,{headers:{Authorization:"Bearer "+keyA}})).status,401);
+  assert.equal((await mf.dispatchFetch(policyUrl.replace("1.3.4","1.3.5"),{headers:protectedHeaders})).status,403);
+  const res=await mf.dispatchFetch(policyUrl,{headers:protectedHeaders});
+  assert.equal(res.status,200,await res.clone().text());
+  assert.equal(res.headers.get("Cache-Control"),"no-store");
+  const wrapper=await res.json();
+  assert.equal(wrapper.schema,1);assert.equal(wrapper.version,"1.3.4");assert.equal(wrapper.preview,0);
+  const raw=Buffer.from(wrapper.manifestPolicy.payload,"base64");
+  const signature=Buffer.from(wrapper.manifestPolicy.signature,"base64");
+  const publicKey=createPublicKey({key:fixtureSigner.publicKey,format:"jwk"});
+  assert.ok(verify("sha256",Buffer.concat([Buffer.from("BlockTok manifest policy v1\n"),raw]),publicKey,signature));
+  assert.equal(verify("sha256",Buffer.concat([Buffer.from("other context\n"),raw]),publicKey,signature),false);
+  const policy=JSON.parse(raw);
+  assert.equal(policy.receiver,"https://apps.itschase.workers.dev/api/blocktok/v1/manifest/parts");
+  assert.equal(policy.expiresAt-policy.issuedAt,300);
+  const request=new Request(policy.receiver,{headers:{Authorization:"Bearer "+policy.capability}});
+  assert.ok(await verifyStageManifestCapability(request,fixtureSigner.bindings,policy.expiresAt-1));
+  assert.equal(await verifyStageManifestCapability(request,fixtureSigner.bindings,policy.expiresAt),false);
+  const body=JSON.stringify({schemaVersion:1,policyVersion:1,batchId:idA,part:1,parts:1,
+    records:[{username:"fixture_signed",type:"series",source:"auto",reasonCode:"native_series_binding",discoveredAt:"2026-12-01T00:00:00Z"}]});
+  const digest=createHash("sha256").update(body).digest("hex");
+  const send=token=>mf.dispatchFetch(policy.receiver,{method:"POST",body,headers:{
+    Authorization:"Bearer "+token,"Content-Type":"application/json","X-BlockTok-Part-SHA256":digest}});
+  assert.equal((await send(keyIssuer)).status,401);
+  assert.equal((await send(policy.capability.replace(/\.[A-Za-z0-9_-]+$/,"."+"a".repeat(43)))).status,401);
+  const first=await send(policy.capability);const retry=await send(policy.capability);
+  assert.equal(first.status,201,await first.clone().text());assert.equal(retry.status,200);
+  assert.deepEqual(await first.json(),await retry.json());
+  assert.equal(await count(db),0,"policy upload never writes D1");
+  await new Promise(r=>setTimeout(r,15));
+  const processed=await mf.dispatchFetch(run,{method:"POST",headers:{Authorization:"Bearer "+keyB}});
+  assert.equal(processed.status,200,await processed.clone().text());
+  assert.equal(await count(db),1);
 });
