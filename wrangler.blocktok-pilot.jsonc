@@ -9,5 +9,9 @@
   "durable_objects":{"bindings":[{"name":"MANIFEST_STAGE_RUNNER","class_name":"ManifestStageRunner"}]},
   "migrations":[{"tag":"pilot-v1","new_sqlite_classes":["ManifestStageRunner"]}],
   "triggers":{"crons":["15 4 * * *"]},
-  "vars":{"BLOCKTOK_MANIFEST_HOSTED_PILOT":"enabled","MANIFEST_STAGE_CLIENT_VERSION":"1.3.5","MANIFEST_STAGE_CLIENT_PREVIEW":"286"}
+  "ratelimits":[
+    {"name":"MANIFEST_POLICY_RATE","namespace_id":"5613501","simple":{"limit":90,"period":60}},
+    {"name":"MANIFEST_PARTS_RATE","namespace_id":"5613502","simple":{"limit":240,"period":60}}
+  ],
+  "vars":{"BLOCKTOK_MANIFEST_HOSTED_PILOT":"enabled","BLOCKTOK_MANIFEST_PUBLIC_RELEASE":"enabled","MANIFEST_STAGE_CLIENT_VERSION":"1.3.5","MANIFEST_STAGE_CLIENT_PREVIEW":"286"}
 }

@@ -22,6 +22,20 @@ const activePilot=env=>hosted(env)&&Number(env.MANIFEST_PILOT_EXPIRES_AT)>Math.f
     typeof env.MANIFEST_PILOT_SOURCE_IP==="string"&&env.MANIFEST_PILOT_SOURCE_IP.length>0;
 const approvedConnection=(request,env)=>activePilot(env)&&
     request.headers.get("X-BlockTok-Pilot-Source")===env.MANIFEST_PILOT_SOURCE_IP;
+const publicCatalog=env=>hosted(env)&&env.BLOCKTOK_MANIFEST_PUBLIC_RELEASE==="enabled";
+const gateScope=(request,env)=>publicCatalog(env)?"public-release":approvedConnection(request,env)?"owner-pilot":null;
+async function releaseThrottle(request,env,kind){
+  // The Apps ingress overwrites this header with Cloudflare's connection address.
+  // Keep network information out of catalog and inbox records.
+  const network=request.headers.get("X-BlockTok-Pilot-Source");
+  const binding=kind==="policy"?env.MANIFEST_POLICY_RATE:env.MANIFEST_PARTS_RATE;
+  if(!network || network.length>64 || !/^[0-9A-Fa-f.:]+$/.test(network) || !binding)
+    return json({error:"receiver_unavailable"},503);
+  try {
+    if((await binding.limit({key:network})).success) return null;
+    return Response.json({error:"try_again_later"},{status:429,headers:{"Cache-Control":"no-store","Retry-After":"60"}});
+  }catch{return json({error:"receiver_unavailable"},503);}
+}
 const hostedPolicy=(v,t,src,r)=>v===1 && ["shop","series"].includes(t) &&
     ["auto","manual"].includes(src) && r==="native_"+t+"_binding";
 const runStub=env=>env.MANIFEST_STAGE_RUNNER.getByName("catalog");
@@ -116,7 +130,7 @@ export default {
     const path=new URL(request.url).pathname;
     if(hosted(env)){
       if(path==="/internal/manifest/status"&&request.method==="GET")
-        return json({state:activePilot(env)?"owner_pilot":"disabled",acceptingUploads:activePilot(env),method:"POST",path:"/api/blocktok/v1/manifest/parts"});
+        return json({state:publicCatalog(env)?"public_release":activePilot(env)?"owner_pilot":"disabled",acceptingUploads:publicCatalog(env)||activePilot(env),method:"POST",path:"/api/blocktok/v1/manifest/parts"});
       // No public hostname or routes. Apps calls this after admin authentication.
       if(path==="/internal/manifest/inbox"&&request.method==="GET")
         return manifestInbox(request,env.MANIFEST_INBOX);
@@ -126,19 +140,34 @@ export default {
         const result=await runStub(env).enqueueManual(Date.now());
         return json(result,result.status==="busy"?409:result.status==="cooldown"?429:202);
       }
-      if(!approvedConnection(request,env))return json({error:"not_found"},404);
+      const scope=gateScope(request,env);
+      if(!scope)return json({error:"not_found"},404);
       if(path==="/api/blocktok/v1/policy"&&request.method==="GET"){
         const q=new URL(request.url).searchParams;
         if(q.size!==2||q.getAll("version").length!==1||q.getAll("preview").length!==1)
           return json({error:"invalid_version"},400);
+        if(scope==="public-release"){
+          if(q.get("version")!==env.MANIFEST_STAGE_CLIENT_VERSION||q.get("preview")!==env.MANIFEST_STAGE_CLIENT_PREVIEW)
+            return json({error:"unsupported_build"},403);
+          const limited=await releaseThrottle(request,env,"policy");
+          if(limited)return limited;
+        }
         try{
-          const p=await issueStageManifestPolicy(env,q.get("version"),q.get("preview"),Math.floor(Date.now()/1000),"owner-pilot");
+          const p=await issueStageManifestPolicy(env,q.get("version"),q.get("preview"),Math.floor(Date.now()/1000),scope);
           return p?json(p):json({error:"unsupported_build"},403);
         }catch{return json({error:"policy_unavailable"},503);}
       }
       if(path==="/api/blocktok/v1/manifest/parts"){
+        if(scope==="public-release"&&request.method==="POST"){
+          if(!await verifyStageManifestCapability(request,env,Math.floor(Date.now()/1000),scope))
+            return json({error:"unauthorized"},401);
+          const limited=await releaseThrottle(request,env,"parts");
+          if(limited)return limited;
+          return receiveManifestPart(request,{bucket:env.MANIFEST_INBOX,
+            authorize:()=>true,evidencePolicy:hostedPolicy});
+        }
         return receiveManifestPart(request,{bucket:env.MANIFEST_INBOX,
-          authorize:req=>verifyStageManifestCapability(req,env,Math.floor(Date.now()/1000),"owner-pilot"),
+          authorize:req=>verifyStageManifestCapability(req,env,Math.floor(Date.now()/1000),scope),
           evidencePolicy:hostedPolicy});
       }
       return json({error:"not_found"},404);
