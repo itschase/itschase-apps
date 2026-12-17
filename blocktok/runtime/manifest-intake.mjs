@@ -26,7 +26,7 @@ async function boundedBody(body, max) {
   return bytes;
 }
 
-export async function receiveManifestPart(request,{bucket, authorize, evidencePolicy, maxBytes=256*1024}={}) {
+export async function receiveManifestPart(request,{bucket, authorize, evidencePolicy, isSynthetic=false, maxBytes=256*1024}={}) {
   if (request.method!=="POST") return reply({error:"method_not_allowed"},405);
   if (!bucket || typeof authorize!=="function" || typeof evidencePolicy!=="function" ||
       !Number.isSafeInteger(maxBytes) || maxBytes<1 || maxBytes>1024*1024)
@@ -58,7 +58,7 @@ export async function receiveManifestPart(request,{bucket, authorize, evidencePo
     for (const row of envelope.records) {
       if (!exactKeys(row,["username","type","discoveredAt","source","reasonCode"]) ||
           !["auto","manual"].includes(row.source) || typeof row.reasonCode!=="string" ||
-          prepareManifestRecords([row]).invalid ||
+          prepareManifestRecords([row]).invalid || (isSynthetic && !/^fixture_[a-z0-9_]+$/.test(row.username)) ||
           evidencePolicy(envelope.policyVersion,row.type,row.source,row.reasonCode)!==true)
         return reply({error:"invalid_record"},400);
     }

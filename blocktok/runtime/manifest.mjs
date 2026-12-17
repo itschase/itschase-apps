@@ -106,8 +106,8 @@ export async function planManifestRun(prepared, storedRows, {byteBudget = MONTH_
   return {updates: [...updates.values()], inserts, alreadyKnown};
 }
 
-export async function commitManifestRun(db, expectedRevision, plan) {
-  if (!plan.updates.length && !plan.inserts.length) return false;
+export async function commitManifestRun(db, expectedRevision, plan, receipt=null) {
+  if (!plan.updates.length && !plan.inserts.length && !receipt) return false;
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER)
     throw new Error("Invalid catalog revision");
   const fence = db.prepare(`INSERT INTO blocktok_manifest_revision (id, revision) VALUES
@@ -119,7 +119,8 @@ export async function commitManifestRun(db, expectedRevision, plan) {
   const create = plan.inserts.map(r => db.prepare(
     "INSERT INTO blocktok_manifest (type, date, usernames, countOfUsernames) VALUES (?, ?, ?, ?)")
     .bind(r.type, r.date, r.usernames, r.countOfUsernames));
-  await db.batch([fence, ...replace, ...create]);
+  const ledger=receipt ? [db.prepare("INSERT INTO blocktok_manifest_stage_receipt (run_id, stats) VALUES (?, ?)").bind(receipt.runId,JSON.stringify(receipt.stats))] : [];
+  await db.batch(plan.updates.length || plan.inserts.length ? [fence, ...replace, ...create, ...ledger] : ledger);
   return true;
 }
 
@@ -138,14 +139,15 @@ export async function* readManifestRows(db, pageSize = 16) {
 
 // Caller passes records from a sealed inbox snapshot after evidence-policy
 // revalidation. All Worker D1 reads should use one first-primary Session.
-export async function processManifestRecords(db, records) {
+export async function processManifestRecords(db, records, {runId}={}) {
   const prepared = prepareManifestRecords(records);
   const stats = { invalid: prepared.invalid, conflicts: prepared.conflicts, candidates: prepared.candidates.length, alreadyKnown:0, updatedRows:0, insertedRows:0 };
-  if (!prepared.candidates.length) return stats;
+  if (!prepared.candidates.length && !runId) return stats;
   const source = typeof db.withSession === "function" ? db.withSession("first-primary") : db;
   const head = await source.prepare("SELECT revision FROM blocktok_manifest_revision WHERE id = 1").bind().first();
   if (!Number.isSafeInteger(head?.revision) || head.revision < 0) throw new Error("Catalog migration missing");
   const plan = await planManifestRun(prepared, readManifestRows(source));
-  await commitManifestRun(source, head.revision, plan);
-  return {...stats, alreadyKnown:plan.alreadyKnown, updatedRows:plan.updates.length, insertedRows:plan.inserts.length};
+  const final={...stats, alreadyKnown:plan.alreadyKnown, updatedRows:plan.updates.length, insertedRows:plan.inserts.length};
+  await commitManifestRun(source, head.revision, plan, runId ? {runId,stats:final} : null);
+  return final;
 }
