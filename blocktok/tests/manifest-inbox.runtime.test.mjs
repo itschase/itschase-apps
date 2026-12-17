@@ -123,3 +123,42 @@ test("admin processing queues one manual run, publishes precise counts, and leav
   assert.match(receipts.results[1].run_id,/^manual-/);
   assert.equal(await db.prepare("SELECT sum(countOfUsernames) AS count FROM blocktok_manifest").first("count"),3);
 });
+
+test("stored manifest is read-only and browsable across committed shards", async t=>{
+  const mf=new Miniflare(convertV4MiniflareOptions({workers:[{name:"manifest-catalog-test",modules:true,scriptPath:bundle,
+    compatibilityDate:"2026-12-12",d1Databases:{MANIFEST_DB:"manifest-catalog"},
+    durableObjects:{MANIFEST_STAGE_RUNNER:{className:"ManifestStageRunner",useSQLite:true}},
+    bindings:{BLOCKTOK_MANIFEST_HOSTED_PILOT:"enabled"}}]}));
+  t.after(()=>mf.dispose());
+  const db=await mf.getD1Database("MANIFEST_DB");
+  const sql=readFileSync(new URL("../migrations/0001_blocktok_manifest.sql",import.meta.url),"utf8");
+  await db.exec(sql.replace(/^--[^\n]*\n/gm,"").replace(/\n/g," "));
+  const base=endpoint.replace("/inbox","/catalog");
+  const get=async (params={},status=200)=>{
+    const r=await mf.dispatchFetch(base+"?"+new URLSearchParams(params));
+    assert.equal(r.status,status);
+    assert.match(r.headers.get("cache-control"),/private, no-store/);
+    return r.json();
+  };
+  assert.deepEqual(await get(),{totals:{shop:0,series:0},groups:[],nextCursor:null});
+  const names=Array.from({length:55},(_,i)=>"fixture_a"+i);
+  const insert=(type,month,names)=>db.prepare("INSERT INTO blocktok_manifest(type,date,usernames,countOfUsernames) VALUES(?,?,?,?)")
+    .bind(type,month,names.map(n=>"'"+n+"'").join(";"),names.length);
+  await db.batch([insert("shop","2026-12",names),insert("shop","2026-12",[]),
+    insert("shop","2026-12",["fixture_last"]),insert("series","2026-11",["fixture_series"])]);
+  const overview=await get();
+  assert.deepEqual(overview.totals,{shop:56,series:1});
+  assert.deepEqual(overview.groups.map(g=>[g.month,g.type,g.count,g.shards]),[["2026-12","shop",56,2],["2026-11","series",1,1]]);
+  const q={month:"2026-12",type:"shop"};
+  const a=await get(q), b=await get({...q,cursor:a.nextCursor}), c=await get({...q,cursor:b.nextCursor});
+  assert.equal(a.handles.length,50);assert.deepEqual([...a.handles,...b.handles,...c.handles],[...names,"fixture_last"]);
+  assert.equal(c.nextCursor,null);
+  assert.deepEqual(await get({handle:"@FIXTURE_A5"}),{handle:"fixture_a5",matches:[{type:"shop",month:"2026-12"}]});
+  assert.deepEqual((await get({handle:"fixture_a"})).matches,[]);
+  await get({handle:"fixture_a0",type:"shop"},400);
+  await get({...q,cursor:"2026-11.shop.0.1.0"},400);
+  await db.prepare("UPDATE blocktok_manifest_revision SET revision=1 WHERE id=1").run();
+  assert.deepEqual(await get({...q,cursor:a.nextCursor},409),{error:"manifest_changed"});
+  assert.equal((await mf.dispatchFetch(base,{method:"POST"})).status,404);
+  assert.equal((await mf.dispatchFetch(base.replace("/internal/manifest/","/api/blocktok/v1/manifest/"))).status,404);
+});
