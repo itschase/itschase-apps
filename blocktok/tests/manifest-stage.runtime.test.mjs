@@ -203,7 +203,7 @@ test("approved version gets a signed policy and a short-lived upload capability"
   assert.equal((await send(keyIssuer)).status,401);
   assert.equal((await send(policy.capability.replace(/\.[A-Za-z0-9_-]+$/,"."+"a".repeat(43)))).status,401);
   const first=await send(policy.capability);const retry=await send(policy.capability);
-  assert.equal(first.status,201,await first.clone().text());assert.equal(retry.status,200);
+  assert.equal(first.status,201,first.status===201?undefined:await first.text());assert.equal(retry.status,200);
   assert.deepEqual(await first.json(),await retry.json());
   assert.equal(await count(db),0,"policy upload never writes D1");
   await new Promise(r=>setTimeout(r,15));
