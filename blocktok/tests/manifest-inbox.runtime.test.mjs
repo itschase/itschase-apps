@@ -27,9 +27,10 @@ test("hosted inbox groups batches, computes older counts, protects internal acce
   const store=(n,p,body,parts,counts)=>bucket.put(prefix+id(n)+"/"+p+".json",body,
     {customMetadata:{parts:String(parts),digest:createHash("sha256").update(body).digest("hex"),...counts}});
   await store(1,1,raw,2);
-  await store(1,2,payload(1,2,2,[entry("series","fixture_beta")]),2,{shop:"0",series:"1"});
-  for(let n=2;n<=11;n++) await store(n,1,payload(n,1,2,[entry("shop","fixture_alpha")]),2,{shop:"1",series:"0"});
+  await new Promise(r=>setTimeout(r,10));
+  for(const n of [11,3,8,2,6,7,4,9,10,5]) { await store(n,1,payload(n,1,2,[entry("shop","fixture_alpha")]),2,{shop:"1",series:"0"}); await new Promise(r=>setTimeout(r,5)); }
   await store(12,1,payload(12,1,1,[entry("shop","fixture_alpha")]),1,{shop:"1",series:"0"});
+  await store(1,2,payload(1,2,2,[entry("series","fixture_beta")]),2,{shop:"0",series:"1"});
   await bucket.put("blocktok-manifest/stage/processed/"+id(2),"2026-12-17");
   const contents=async params=>{
     const r=await mf.dispatchFetch(endpoint+(params?"?"+new URLSearchParams(params):""));
@@ -41,12 +42,19 @@ test("hosted inbox groups batches, computes older counts, protects internal acce
   assert.equal((await mf.dispatchFetch(endpoint+"?id=not-an-id")).status,400);
   assert.equal((await mf.dispatchFetch(endpoint+"?id="+id(1)+"&id="+id(2))).status,400);
   const first=await contents();
+  await new Promise(r=>setTimeout(r,10));
+  await store(13,1,payload(13,1,1,[entry("shop","fixture_recent")]),1,{shop:"1",series:"0"});
   const second=await contents({cursor:first.nextCursor});
+  assert.equal((await contents()).batches[0].id,id(13));
+  assert.deepEqual((await contents({cursor:first.firstCursor})).batches,first.batches);
+  assert.equal((await mf.dispatchFetch(endpoint+"?cursor=invalid")).status,400);
   assert.equal(first.batches.length,8);
   assert.equal(second.batches.length,4);
   assert.equal(second.nextCursor,null);
   assert.equal(new Set([...first.batches,...second.batches].map(b=>b.id)).size,12);
-  const [a,b,c]=first.batches;
+  const all=[...first.batches,...second.batches];
+  assert.deepEqual(all.map(b=>b.id),[12,5,10,9,4,7,6,2,8,3,11,1].map(id));
+  const [a,b,c]=[1,2,3].map(n=>all.find(b=>b.id===id(n)));
   assert.deepEqual([a.id,a.receivedParts,a.expectedParts,a.shop,a.series,a.countsComplete,a.state],
     [id(1),2,2,1,2,true,"awaiting_catalog"]);
   assert.equal(b.state,"cataloged");
