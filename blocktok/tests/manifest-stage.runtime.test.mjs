@@ -99,3 +99,68 @@ test("an interrupted catalog commit leaves its sealed inputs replayable",async t
   const done=await runManifestStage({...args,db:cold.db,bucket:cold.bucket});
   assert.equal(done.complete,1);assert.equal(await count(cold.db),1);
 });
+
+test("one logical upload exceeding 200 parts and 8 MiB survives a cold restart",async t=>{
+  const env=await fixture(t);
+  const total=201;
+  let bytes=0;
+  for(let i=1;i<=total;i++) {
+    const filler={username:"fixture_repeat",discoveredAt:"2026-12-01T00:00:00Z",type:"shop",source:"auto",reasonCode:"fixture_shop"};
+    const unique={...filler,username:"fixture_entry_"+i};
+    const conflict={...filler,username:"fixture_conflict",...(i===total?{type:"series",reasonCode:"fixture_series"}:{})};
+    const body=JSON.stringify({schemaVersion:1,policyVersion:1,batchId:idA,part:i,parts:total,
+      records:[...Array(415).fill(filler),unique,conflict]});
+    bytes+=Buffer.byteLength(body);
+    const digest=createHash("sha256").update(body).digest("hex");
+    await env.bucket.put("blocktok-manifest/inbox/v1/"+idA+"/"+i+".json",body,
+      {customMetadata:{digest,parts:String(total)}});
+  }
+  assert.ok(bytes>8*1024*1024);
+  const args={runId:"large-window",cutoff:Date.now()+1000,evidencePolicy:()=>true};
+  const first=await runManifestStage({...args,db:env.db,bucket:env.bucket});
+  assert.equal(first.status,"pending");assert.equal(first.phase,"prepare");assert.equal(first.spills,1);
+  assert.equal(await count(env.db),0);
+  const cold=await env.restart();
+  const second=await runManifestStage({...args,db:cold.db,bucket:cold.bucket});
+  assert.equal(second.spills,2);
+  let result=second,steps=2;
+  while(result.status==="pending") {
+    assert.equal(await count(cold.db),0,"catalog must not expose an incomplete batch");
+    assert.ok(++steps<20);
+    result=await runManifestStage({...args,db:cold.db,bucket:cold.bucket});
+  }
+  assert.equal(result.complete,1); assert.equal(result.stats.conflicts,1);
+  assert.equal(await count(cold.db),202);
+  assert.equal((await runManifestStage({...args,db:cold.db,bucket:cold.bucket})).replayed,true);
+  assert.equal(await count(cold.db),202);
+});
+
+test("a lost checkpoint reuses identical spill bytes without finishing early",async t=>{
+  const {mf,db,bucket}=await fixture(t);
+  assert.equal((await part(mf,{parts:2})).status,201);
+  assert.equal((await part(mf,{parts:2,part:2,username:"fixture_second"})).status,201);
+  const args={db,runId:"checkpoint-window",cutoff:Date.now()+1000,evidencePolicy:()=>true,limits:{sliceParts:1}};
+  const interrupt={get:bucket.get.bind(bucket),head:bucket.head.bind(bucket),list:bucket.list.bind(bucket),
+    put:async (key,...rest)=>{if(key.endsWith("/checkpoint.json"))throw Error("fixture checkpoint interrupted");return bucket.put(key,...rest);}};
+  await assert.rejects(runManifestStage({...args,bucket:interrupt}),/fixture checkpoint interrupted/);
+  assert.equal(await count(db),0);
+  assert.equal((await runManifestStage({...args,bucket})).spills,1);
+  assert.equal((await runManifestStage({...args,bucket})).complete,1);
+  assert.equal(await count(db),2);
+});
+
+test("private run-now admits one slice and the local alarm finishes it",async t=>{
+  const {mf,db,bucket}=await fixture(t);
+  for(let i=1;i<=33;i++) {
+    const body=JSON.stringify({schemaVersion:1,policyVersion:1,batchId:idA,part:i,parts:33,
+      records:[{username:"fixture_alarm_"+i,discoveredAt:"2026-12-01T00:00:00Z",type:"shop",source:"auto",reasonCode:"fixture_shop"}]});
+    await bucket.put("blocktok-manifest/inbox/v1/"+idA+"/"+i+".json",body,
+      {customMetadata:{digest:createHash("sha256").update(body).digest("hex"),parts:"33"}});
+  }
+  const response=await mf.dispatchFetch(run,{method:"POST",headers:{Authorization:"Bearer "+keyB}});
+  assert.equal(response.status,202,await response.clone().text());
+  assert.equal((await response.json()).phase,"prepare");
+  assert.equal(await count(db),0);
+  for(let n=0;n<80 && await count(db)===0;n++) await new Promise(r=>setTimeout(r,125));
+  assert.equal(await count(db),33);
+});

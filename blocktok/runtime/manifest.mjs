@@ -8,26 +8,41 @@ const token = /^'([a-z0-9_.]{1,64})'$/;
 const bucket = (type, date) => type + ":" + date;
 const order = (a, b) => a.countOfUsernames - b.countOfUsernames || a.key - b.key;
 
-export function prepareManifestRecords(records) {
+export function manifestRecordAccumulator(maxUnique = Infinity) {
   const best = new Map();
   let invalid = 0;
-  for (const record of records) {
+  function add(record) {
     const username = typeof record?.username === "string" ? record.username.toLowerCase().replace(/^@/, "") : "";
     const discoveredAt = record?.discoveredAt;
     if (!handle.test(username) || !types.has(record?.type) || typeof discoveredAt !== "string" ||
-        !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(discoveredAt)) {
-      invalid++; continue;
-    }
+        !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(discoveredAt)) {invalid++; return false;}
     const ms = Date.parse(discoveredAt);
     const canonical = discoveredAt.includes(".") ? discoveredAt : discoveredAt.slice(0,-1) + ".000Z";
-    if (!Number.isFinite(ms) || new Date(ms).toISOString() !== canonical) { invalid++; continue; }
-    const previous = best.get(username);
-    if (!previous || ms < previous.ms) best.set(username, {username, ms, date: canonical.slice(0, 7), type: record.type});
-    else if (ms === previous.ms && record.type !== previous.type) previous.conflict = true;
+    if (!Number.isFinite(ms) || new Date(ms).toISOString() !== canonical) {invalid++; return false;}
+    merge(username,record.type,ms,false);
+    return true;
   }
-  const candidates = [...best.values()].filter(x => !x.conflict).sort(
-    (a,b) => a.ms - b.ms || (a.username < b.username ? -1 : a.username > b.username ? 1 : 0));
-  return { candidates, invalid, conflicts: best.size - candidates.length };
+  function merge(username,type,ms,conflict) {
+    const previous=best.get(username);
+    if (!previous && best.size>=maxUnique) throw new Error("Final unique-candidate budget exceeded");
+    if (!previous || ms<previous.ms) best.set(username,{username,ms,type,conflict:!!conflict});
+    else if (ms===previous.ms && (conflict || type!==previous.type)) previous.conflict=true;
+  }
+  function finish() {
+    const candidates=[];
+    for (const row of best.values()) if (!row.conflict) {
+      row.date=new Date(row.ms).toISOString().slice(0,7);
+      candidates.push(row);
+    }
+    candidates.sort((a,b) => a.ms - b.ms || (a.username < b.username ? -1 : a.username > b.username ? 1 : 0));
+    return {candidates,invalid,conflicts:best.size-candidates.length};
+  }
+  return {add,merge,finish,compact:()=>Array.from(best.values(),x=>[x.username,x.type,x.ms,x.conflict])};
+}
+export function prepareManifestRecords(records) {
+  const state=manifestRecordAccumulator();
+  for(const record of records) state.add(record);
+  return state.finish();
 }
 
 // Only called with evidence-approved records. Read a paged snapshot using the
@@ -139,14 +154,14 @@ export async function* readManifestRows(db, pageSize = 16) {
 
 // Caller passes records from a sealed inbox snapshot after evidence-policy
 // revalidation. All Worker D1 reads should use one first-primary Session.
-export async function processManifestRecords(db, records, {runId}={}) {
-  const prepared = prepareManifestRecords(records);
+export async function processManifestRecords(db, records, {runId, prepared: suppliedPreparation}={}) {
+  const prepared = suppliedPreparation ?? prepareManifestRecords(records);
   const stats = { invalid: prepared.invalid, conflicts: prepared.conflicts, candidates: prepared.candidates.length, alreadyKnown:0, updatedRows:0, insertedRows:0 };
   if (!prepared.candidates.length && !runId) return stats;
   const source = typeof db.withSession === "function" ? db.withSession("first-primary") : db;
   const head = await source.prepare("SELECT revision FROM blocktok_manifest_revision WHERE id = 1").bind().first();
   if (!Number.isSafeInteger(head?.revision) || head.revision < 0) throw new Error("Catalog migration missing");
-  const plan = await planManifestRun(prepared, readManifestRows(source));
+  const plan = await planManifestRun(prepared, readManifestRows(source,4));
   const final={...stats, alreadyKnown:plan.alreadyKnown, updatedRows:plan.updates.length, insertedRows:plan.inserts.length};
   await commitManifestRun(source, head.revision, plan, runId ? {runId,stats:final} : null);
   return final;

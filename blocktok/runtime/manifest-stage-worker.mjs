@@ -18,19 +18,30 @@ const authorize=async (request,secret)=>{
 const runStub=env=>env.MANIFEST_STAGE_RUNNER.getByName("catalog");
 export class ManifestStageRunner extends DurableObject {
   busy=false;
-  async run(now){
+  async run(now,resumeOnly=false){
     if (this.busy) return {status:"busy"};
     this.busy=true;
     try {
       const day=new Date(now).toISOString().slice(0,10);
       const active=await this.ctx.storage.get("active");
+      if (!active && resumeOnly) return {status:"idle"};
       const run=active??{runId:day,cutoff:now};
       if (!active) await this.ctx.storage.put("active",run);
+      if (!resumeOnly) await this.ctx.storage.setAlarm(Date.now()+60_000);
       const result=await runManifestStage({bucket:this.env.MANIFEST_INBOX,db:this.env.MANIFEST_DB,
         ...run,evidencePolicy:stagePolicy});
+      if (result.status==="pending") {
+        await this.ctx.storage.setAlarm(Date.now()+2_000);
+        return {...result,runId:run.runId};
+      }
       await this.ctx.storage.delete("active");
+      await this.ctx.storage.deleteAlarm();
       return {status:"complete",runId:run.runId,...result};
     } finally {this.busy=false;}
+  }
+  async alarm(){
+    if (this.busy) {await this.ctx.storage.setAlarm(Date.now()+2_000);return;}
+    await this.run(Date.now(),true);
   }
 }
 export default {
@@ -44,7 +55,7 @@ export default {
         isSynthetic:true});
     if (path==="/internal/blocktok/manifest/v1/run" && request.method==="POST"){
       if (!await authorize(request,env.MANIFEST_STAGE_RUN_KEY)) return json({error:"unauthorized"},401);
-      try {const result=await runStub(env).run(Date.now());return json(result,result.status==="busy"?409:200);}
+      try {const result=await runStub(env).run(Date.now());return json(result,result.status==="busy"?409:result.status==="pending"?202:200);}
       catch {return json({error:"run_pending_retry"},503);}
     }
     return json({error:"not_found"},404);
