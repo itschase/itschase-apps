@@ -55,16 +55,18 @@ export async function receiveManifestPart(request,{bucket, authorize, evidencePo
       !Array.isArray(envelope.records) || !envelope.records.length)
     return reply({error:"invalid_envelope"},400);
   try {
+    const counts={shop:0,series:0};
     for (const row of envelope.records) {
       if (!exactKeys(row,["username","type","discoveredAt","source","reasonCode"]) ||
           !["auto","manual"].includes(row.source) || typeof row.reasonCode!=="string" ||
           prepareManifestRecords([row]).invalid || (isSynthetic && !/^fixture_[a-z0-9_]+$/.test(row.username)) ||
           evidencePolicy(envelope.policyVersion,row.type,row.source,row.reasonCode)!==true)
         return reply({error:"invalid_record"},400);
+      counts[row.type]++;
     }
     const key="blocktok-manifest/inbox/v1/"+envelope.batchId+"/"+envelope.part+".json";
     const put=await bucket.put(key,bytes,{onlyIf:new Headers({"If-None-Match":"*"}),
-      sha256:digest,httpMetadata:{contentType:"application/json"},customMetadata:{digest,parts:String(envelope.parts)}});
+      sha256:digest,httpMetadata:{contentType:"application/json"},customMetadata:{digest,parts:String(envelope.parts),shop:String(counts.shop),series:String(counts.series)}});
     if (!put) {
       const old=await bucket.head(key);
       if (!old) return reply({error:"unavailable"},503);

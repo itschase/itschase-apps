@@ -3,7 +3,7 @@ import { processManifestRecords, manifestRecordAccumulator } from "./manifest.mj
 
 export const INBOX = "blocktok-manifest/inbox/v1/";
 const RUNS = "blocktok-manifest/stage/runs/";
-const DONE = "blocktok-manifest/stage/processed/";
+export const DONE = "blocktok-manifest/stage/processed/";
 const condition = () => new Headers({"If-None-Match":"*"});
 const uuidPart = /^[0-9a-f-]{36}\/[1-9][0-9]*\.json$/;
 const hex = /^[0-9a-f]{64}$/;

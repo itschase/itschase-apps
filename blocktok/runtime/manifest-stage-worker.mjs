@@ -1,5 +1,6 @@
 // Private catalog service, used by the synthetic or owner-preview Worker.
 import { DurableObject } from "cloudflare:workers";
+import {manifestInbox} from "./manifest-inbox.mjs";
 import {receiveManifestPart} from "./manifest-intake.mjs";
 import {runManifestStage} from "./manifest-stage-runner.mjs";
 import {issueStageManifestPolicy,verifyStageManifestCapability} from "./manifest-stage-policy.mjs";
@@ -58,6 +59,9 @@ export default {
     if(hosted(env)){
       if(path==="/internal/manifest/status"&&request.method==="GET")
         return json({state:activePilot(env)?"owner_pilot":"disabled",acceptingUploads:activePilot(env),method:"POST",path:"/api/blocktok/v1/manifest/parts"});
+      // No public hostname or routes. Apps calls this after admin authentication.
+      if(path==="/internal/manifest/inbox"&&request.method==="GET")
+        return manifestInbox(request,env.MANIFEST_INBOX);
       if(!approvedConnection(request,env))return json({error:"not_found"},404);
       if(path==="/api/blocktok/v1/policy"&&request.method==="GET"){
         const q=new URL(request.url).searchParams;
