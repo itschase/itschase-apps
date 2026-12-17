@@ -91,8 +91,10 @@ test("Discord OAuth enforces ADMIN_DISCORD_USER_ID, single-use state, cookie att
   });
 
   let catalogCalls = 0;
+  const processingCalls:boolean[]=[];
   const rawCatalog = '{ "records": [] }';
   const srv = await startTestServer({ store: createCmsStore(), bridge: createWorkerBridge(""),
+    blockTokCatalogProcessing: async start=>{processingCalls.push(start);return Response.json({status:start?"queued":"idle"},{status:start?202:200});},
     blockTokCatalogInbox: async (query) => {
       catalogCalls++;
       assert.equal(query, "?view=raw");
@@ -105,6 +107,10 @@ test("Discord OAuth enforces ADMIN_DISCORD_USER_ID, single-use state, cookie att
   const catalogRoute = srv.baseUrl + "/api/admin/blocktok/catalog-inbox?view=raw";
   assert.equal((await fetch(catalogRoute)).status,401);
   assert.equal(catalogCalls,0);
+  const processingRoute=srv.baseUrl+"/api/admin/blocktok/catalog-processing";
+  assert.equal((await fetch(processingRoute)).status,401);
+  assert.equal((await fetch(processingRoute,{method:"POST",headers:{Origin:srv.baseUrl}})).status,401);
+  assert.deepEqual(processingCalls,[]);
 
   // Unauthenticated admin access is denied
   assert.equal((await fetch(`${srv.baseUrl}/api/admin/pages`)).status, 401);
@@ -156,6 +162,13 @@ test("Discord OAuth enforces ADMIN_DISCORD_USER_ID, single-use state, cookie att
   assert.equal(catalogCalls,1);
   assert.equal((await fetch(srv.baseUrl + "/internal/manifest/inbox",{headers:{Cookie:sessionCookie}})).status,404);
   assert.equal(catalogCalls,1);
+
+  assert.equal((await fetch(processingRoute,{headers:{Cookie:sessionCookie}})).status,200);
+  assert.equal((await fetch(processingRoute,{method:"POST",headers:{Cookie:sessionCookie}})).status,403);
+  assert.equal((await fetch(processingRoute,{method:"POST",headers:{Cookie:sessionCookie,Origin:"https://other.example"}})).status,403);
+  assert.deepEqual(processingCalls,[false]);
+  assert.equal((await fetch(processingRoute,{method:"POST",headers:{Cookie:sessionCookie,Origin:srv.baseUrl}})).status,202);
+  assert.deepEqual(processingCalls,[false,true]);
 
   // Missing or cross-origin mutations blocked by CSRF Origin check
   const noOriginPost = await fetch(`${srv.baseUrl}/api/admin/pages`, {

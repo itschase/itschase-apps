@@ -55,6 +55,7 @@ export interface AppDependencies {
   useLocalReceiver?: boolean;
   blockTokConsoleReadOnly?: boolean;
   blockTokCatalogInbox?: (query: string) => Promise<Response>;
+  blockTokCatalogProcessing?: (start: boolean) => Promise<Response>;
   managedBlockTok?: {
     catalog?: () => Promise<CatalogIntakeStatus>;
     get: () => Promise<PolicyState>;
@@ -665,6 +666,26 @@ export function createApp(deps: AppDependencies = {}) {
       res.status("error" in result?400:200).json(result);
     }catch{res.status(503).json({error:"Notifier storage unavailable"})}
   });
+
+  const catalogProcessing = async (req: ExpressRequest, res: ExpressResponse) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (!await requireAdmin(req, res)) return;
+    const start = req.method === "POST";
+    if (start && !requireOriginCsrf(req, res)) return;
+    try {
+      const result = await deps.blockTokCatalogProcessing?.(start);
+      if (!result) {res.status(503).json({error:"intake_unavailable"});return;}
+      if (result.status===409) {res.status(409).json({error:"catalog_busy"});return;}
+      if (result.status===429) {res.status(429).json({error:"catalog_cooldown"});return;}
+      if (!result.ok) {res.status(503).json({error:"intake_unavailable"});return;}
+      await sendWebResponse(result, res);
+    } catch {
+      if (!res.headersSent) res.status(503).json({error:"intake_unavailable"});
+      else res.destroy();
+    }
+  };
+  app.get("/api/admin/blocktok/catalog-processing",catalogProcessing);
+  app.post("/api/admin/blocktok/catalog-processing",catalogProcessing);
 
   app.get("/api/admin/blocktok/catalog-inbox", async (req, res) => {
     res.setHeader("Cache-Control", "private, no-store");
