@@ -16,12 +16,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { RELEASE_TAG, type Channels } from "../shared/config";
 import { toast } from "sonner";
 import { VersionChecks } from "./VersionChecks";
+import { CatalogManifest } from "./CatalogManifest";
 import { CatalogInbox } from "./CatalogInbox";
 import { CatalogProcessing } from "./CatalogProcessing";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const sections = [
-  ["overview", "Overview"], ["receivers", "Receivers"], ["version-checks", "Version checks"],
+  ["overview", "Overview"], ["receivers", "Receivers"], ["manifest", "Manifest"], ["version-checks", "Version checks"],
   ["history", "Config history"], ["configuration", "Configuration"]
 ] as const;
 
@@ -415,6 +416,7 @@ export function BlockTokConsole() {
         </div>
       </section>
         </TabsContent>
+        <TabsContent value="manifest" className="space-y-7"><CatalogManifest /></TabsContent>
         <TabsContent value="version-checks" className="space-y-7">
           {status.managed && <VersionChecks key={checksRevision}
           canEnable={pair => !status.policyReadOnly && !saving && !invalidTag && PAIR_REGEX.test(pair) && !isOn(pair, true)}

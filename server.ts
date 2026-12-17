@@ -54,6 +54,7 @@ export interface AppDependencies {
   auth?: AuthStore;
   useLocalReceiver?: boolean;
   blockTokConsoleReadOnly?: boolean;
+  blockTokCatalogManifest?: (query: string) => Promise<Response>;
   blockTokCatalogInbox?: (query: string) => Promise<Response>;
   blockTokCatalogProcessing?: (start: boolean) => Promise<Response>;
   managedBlockTok?: {
@@ -701,6 +702,24 @@ export function createApp(deps: AppDependencies = {}) {
       else res.status(503).json({ error: "intake_unavailable" });
     } catch {
       if (!res.headersSent) res.status(503).json({ error: "intake_unavailable" });
+      else res.destroy();
+    }
+  });
+
+  app.get("/api/admin/blocktok/catalog-manifest", async (req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    if (!await requireAdmin(req, res)) return;
+    const query = new URL(req.originalUrl, "https://apps.invalid").search;
+    if (query.length > 2500) {
+      res.status(400).json({ error: "invalid_request" });
+      return;
+    }
+    try {
+      const response = await deps.blockTokCatalogManifest?.(query);
+      if (response) await sendWebResponse(response, res);
+      else res.status(503).json({ error: "manifest_unavailable" });
+    } catch {
+      if (!res.headersSent) res.status(503).json({ error: "manifest_unavailable" });
       else res.destroy();
     }
   });

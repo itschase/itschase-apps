@@ -128,6 +128,11 @@ const app = createApp({
     if (!pilot) return Promise.resolve(Response.json({error:"intake_unavailable"},{status:503}));
     return pilot.fetch("https://catalog.internal/internal/manifest/inbox" + query);
   },
+  blockTokCatalogManifest: query => {
+    const pilot = bindings.BLOCKTOK_CATALOG_PILOT;
+    if (!pilot) return Promise.resolve(Response.json({error:"manifest_unavailable"},{status:503}));
+    return pilot.fetch("https://catalog.internal/internal/manifest/catalog" + query);
+  },
   managedBlockTok: {
     catalog: () => catalogStatus(bindings),
     get: () => getPolicy(bindings),

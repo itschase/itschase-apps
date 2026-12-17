@@ -91,10 +91,15 @@ test("Discord OAuth enforces ADMIN_DISCORD_USER_ID, single-use state, cookie att
   });
 
   let catalogCalls = 0;
+  let manifestCalls = 0;
   const processingCalls:boolean[]=[];
   const rawCatalog = '{ "records": [] }';
   const srv = await startTestServer({ store: createCmsStore(), bridge: createWorkerBridge(""),
     blockTokCatalogProcessing: async start=>{processingCalls.push(start);return Response.json({status:start?"queued":"idle"},{status:start?202:200});},
+    blockTokCatalogManifest: async (query) => {
+      manifestCalls++; assert.equal(query,"?month=2026-12&type=shop");
+      return Response.json({handles:["fixture_saved"],nextCursor:null},{headers:{"Cache-Control":"private, no-store"}});
+    },
     blockTokCatalogInbox: async (query) => {
       catalogCalls++;
       assert.equal(query, "?view=raw");
@@ -107,6 +112,9 @@ test("Discord OAuth enforces ADMIN_DISCORD_USER_ID, single-use state, cookie att
   const catalogRoute = srv.baseUrl + "/api/admin/blocktok/catalog-inbox?view=raw";
   assert.equal((await fetch(catalogRoute)).status,401);
   assert.equal(catalogCalls,0);
+  const manifestRoute=srv.baseUrl+"/api/admin/blocktok/catalog-manifest?month=2026-12&type=shop";
+  assert.equal((await fetch(manifestRoute)).status,401);
+  assert.equal(manifestCalls,0);
   const processingRoute=srv.baseUrl+"/api/admin/blocktok/catalog-processing";
   assert.equal((await fetch(processingRoute)).status,401);
   assert.equal((await fetch(processingRoute,{method:"POST",headers:{Origin:srv.baseUrl}})).status,401);
@@ -159,6 +167,11 @@ test("Discord OAuth enforces ADMIN_DISCORD_USER_ID, single-use state, cookie att
   assert.match(inbox.headers.get("cache-control") ?? "",/no-store/);
   assert.equal(inbox.headers.get("content-disposition"),"attachment");
   assert.equal(await inbox.text(),rawCatalog);
+  const manifest=await fetch(manifestRoute,{headers:{Cookie:sessionCookie}});
+  assert.equal(manifest.status,200);
+  assert.match(manifest.headers.get("cache-control")??"",/private, no-store/);
+  assert.deepEqual(await manifest.json(),{handles:["fixture_saved"],nextCursor:null});
+  assert.equal(manifestCalls,1);
   assert.equal(catalogCalls,1);
   assert.equal((await fetch(srv.baseUrl + "/internal/manifest/inbox",{headers:{Cookie:sessionCookie}})).status,404);
   assert.equal(catalogCalls,1);
