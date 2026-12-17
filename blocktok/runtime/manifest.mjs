@@ -48,7 +48,7 @@ export function prepareManifestRecords(records) {
 // Only called with evidence-approved records. Read a paged snapshot using the
 // revision guard below; never apply a plan computed from a stale snapshot.
 export async function planManifestRun(prepared, storedRows, {byteBudget = MONTH_USERNAME_BYTE_BUDGET} = {}) {
-  if (!prepared.candidates.length) return {updates: [], inserts: [], alreadyKnown: 0};
+  if (!prepared.candidates.length) return {updates: [], inserts: [], alreadyKnown: 0, moved:0};
   const candidates = new Map(prepared.candidates.map(x => [x.username, x]));
   const groups = new Map(prepared.candidates.map(x => [bucket(x.type, x.date), []]));
   const found = new Map();
@@ -118,7 +118,7 @@ export async function planManifestRun(prepared, storedRows, {byteBudget = MONTH_
       pending = pending.slice(take);
     }
   }
-  return {updates: [...updates.values()], inserts, alreadyKnown};
+  return {updates: [...updates.values()], inserts, alreadyKnown, moved:[...removals.values()].reduce((n,set)=>n+set.size,0)};
 }
 
 export async function commitManifestRun(db, expectedRevision, plan, receipt=null) {
@@ -162,7 +162,8 @@ export async function processManifestRecords(db, records, {runId, prepared: supp
   const head = await source.prepare("SELECT revision FROM blocktok_manifest_revision WHERE id = 1").bind().first();
   if (!Number.isSafeInteger(head?.revision) || head.revision < 0) throw new Error("Catalog migration missing");
   const plan = await planManifestRun(prepared, readManifestRows(source,4));
-  const final={...stats, alreadyKnown:plan.alreadyKnown, updatedRows:plan.updates.length, insertedRows:plan.inserts.length};
+  const final={...stats, alreadyKnown:plan.alreadyKnown, moved:plan.moved, updatedRows:plan.updates.length, insertedRows:plan.inserts.length,
+    ...(Number.isSafeInteger(prepared.receivedRecords)?{receivedRecords:prepared.receivedRecords}:{})};
   await commitManifestRun(source, head.revision, plan, runId ? {runId,stats:final} : null);
   return final;
 }

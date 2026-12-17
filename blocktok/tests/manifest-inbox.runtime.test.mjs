@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {fileURLToPath,pathToFileURL} from "node:url";
 import {createHash} from "node:crypto";
+import {readFileSync} from "node:fs";
 
 const require=createRequire(import.meta.url);
 const {Miniflare,convertV4MiniflareOptions}=process.env.MINIFLARE_ENTRY
@@ -60,4 +61,57 @@ test("hosted inbox groups batches, computes older counts, protects internal acce
   assert.equal(await download.text(),raw);
   assert.equal((await mf.dispatchFetch(endpoint+"?id="+id(1)+"&part=3&view=raw")).status,404);
   assert.equal((await bucket.head("blocktok-manifest/stage/processed/"+id(1))),null);
+});
+
+test("admin processing queues one manual run, publishes precise counts, and leaves the scheduled slot usable",async t=>{
+  const mf=new Miniflare(convertV4MiniflareOptions({workers:[{name:"manifest-processing-test",modules:true,scriptPath:bundle,
+    compatibilityDate:"2026-12-12",d1Databases:{MANIFEST_DB:"manifest-test"},r2Buckets:{MANIFEST_INBOX:"manifest-test"},
+    durableObjects:{MANIFEST_STAGE_RUNNER:{className:"ManifestStageRunner",useSQLite:true}},
+    bindings:{BLOCKTOK_MANIFEST_HOSTED_PILOT:"enabled"}}]}));
+  t.after(()=>mf.dispose());
+  const bucket=await mf.getR2Bucket("MANIFEST_INBOX");
+  const db=await mf.getD1Database("MANIFEST_DB");
+  for(const migration of ["0001_blocktok_manifest.sql","0002_blocktok_stage_receipt.sql"]){
+    const sql=readFileSync(new URL("../migrations/"+migration,import.meta.url),"utf8");
+    await db.exec(sql.replace(/^--[^\n]*\n/gm,"").replace(/\n/g," "));
+  }
+  const append=async(n,parts,records)=>{
+    const body=payload(n,1,parts,records);
+    await bucket.put(prefix+id(n)+"/1.json",body,{customMetadata:{parts:String(parts),digest:createHash("sha256").update(body).digest("hex")}});
+  };
+  const processing=endpoint.replace("/inbox","/processing");
+  const status=async()=> (await mf.dispatchFetch(processing)).json();
+  const after=async(source)=>{
+    for(let i=0;i<90;i++){
+      const state=await status();
+      if(!state.active&&state.last?.source===source) return state.last;
+      await new Promise(r=>setTimeout(r,150));
+    }
+    throw Error("Processing status did not settle");
+  };
+  const noRun=await status();
+  assert.equal(noRun.last,null);
+  assert.equal(noRun.active,null);
+  assert.match(noRun.nextRunAt,/T04:15:00\.000Z$/);
+  await append(1,1,[entry("shop","fixture_alpha"),entry("shop","fixture_alpha"),entry("series","fixture_beta")]);
+  await append(2,2,[entry("shop","fixture_incomplete")]);
+  await new Promise(r=>setTimeout(r,25));
+  const response=await mf.dispatchFetch(processing,{method:"POST"});
+  assert.equal(response.status,202,await response.clone().text());
+  assert.equal((await response.json()).status,"queued");
+  const double=await mf.dispatchFetch(processing,{method:"POST"});
+  assert.ok([409,429].includes(double.status));
+  const manual=await after("manual");
+  assert.deepEqual([manual.batches,manual.received,manual.added,manual.duplicates,manual.deferredBatches,manual.moved],[1,3,2,1,1,0]);
+  await append(3,1,[entry("series","fixture_beta"),entry("series","fixture_gamma")]);
+  await new Promise(r=>setTimeout(r,25));
+  const ns=await mf.getDurableObjectNamespace("MANIFEST_STAGE_RUNNER");
+  await ns.getByName("catalog").schedule(Date.now());
+  const scheduled=await after("scheduled");
+  assert.deepEqual([scheduled.batches,scheduled.received,scheduled.added,scheduled.duplicates,scheduled.deferredBatches],[1,2,1,1,1]);
+  const receipts=await db.prepare("SELECT run_id FROM blocktok_manifest_stage_receipt ORDER BY run_id").all();
+  assert.equal(receipts.results.length,2);
+  assert.match(receipts.results[0].run_id,/^\d{4}-\d{2}-\d{2}$/);
+  assert.match(receipts.results[1].run_id,/^manual-/);
+  assert.equal(await db.prepare("SELECT sum(countOfUsernames) AS count FROM blocktok_manifest").first("count"),3);
 });

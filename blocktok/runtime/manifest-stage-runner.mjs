@@ -80,7 +80,7 @@ async function readPart(bucket,batch,part,previousPolicy,evidencePolicy,accumula
         evidencePolicy(doc.policyVersion,item.type,item.source,item.reasonCode)!==true || !accumulator.add(item))
       throw new Error("Sealed record no longer valid");
   }
-  return doc.policyVersion;
+  return {policy:doc.policyVersion, records:doc.records.length};
 }
 
 const encoder=new TextEncoder();
@@ -119,7 +119,7 @@ export async function runManifestStage({bucket,db,runId,cutoff,evidencePolicy,re
   if (!snapshot.batches.length) return {complete:0,incomplete:snapshot.incomplete,conflicted:snapshot.conflicted,deferred:snapshot.deferred};
   const cpKey=RUNS+runId+"/checkpoint.json";
   let saved=await bucket.get(cpKey);
-  let state=saved ? await saved.json() : {batch:0,part:0,policy:null,spills:0,marked:0};
+  let state=saved ? await saved.json() : {batch:0,part:0,policy:null,spills:0,marked:0,receivedRecords:0};
   const checkpoint=async next=>{
     const onlyIf=saved?new Headers({"If-Match":saved.httpEtag}):condition();
     const stored=await bucket.put(cpKey,JSON.stringify(next),{onlyIf});
@@ -138,7 +138,9 @@ export async function runManifestStage({bucket,db,runId,cutoff,evidencePolicy,re
       while (next.batch<snapshot.batches.length) {
         const batch=snapshot.batches[next.batch], part=batch.parts[next.part];
         if (parts>=sliceParts || bytes+part.size>sliceBytes) break;
-        next.policy=await readPart(bucket,batch,part,next.policy,evidencePolicy,accumulated,requireFixture);
+        const inspected=await readPart(bucket,batch,part,next.policy,evidencePolicy,accumulated,requireFixture);
+        next.policy=inspected.policy;
+        if(Number.isSafeInteger(next.receivedRecords)) next.receivedRecords+=inspected.records;
         next.part++;parts++;bytes+=part.size;
         if (next.part===batch.parts.length) {next.batch++;next.part=0;next.policy=null;}
       }
@@ -157,7 +159,7 @@ export async function runManifestStage({bucket,db,runId,cutoff,evidencePolicy,re
       const compact=await readSpill(bucket,spillKey(runId,i));
       for(const row of compact) merged.merge(...row);
     }
-    stats=await processManifestRecords(source,[],{runId,prepared:merged.finish()});
+    stats=await processManifestRecords(source,[],{runId,prepared:{...merged.finish(),receivedRecords:state.receivedRecords}});
   }
   const until=Math.min(state.marked+markersPerStep,snapshot.batches.length);
   for(let n=state.marked;n<until;n++) {

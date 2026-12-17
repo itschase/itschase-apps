@@ -27,25 +27,83 @@ const hostedPolicy=(v,t,src,r)=>v===1 && ["shop","series"].includes(t) &&
 const runStub=env=>env.MANIFEST_STAGE_RUNNER.getByName("catalog");
 export class ManifestStageRunner extends DurableObject {
   busy=false;
+  async status(){
+    const entries=await this.ctx.storage.get(["active","lastRun","dailyDue","lastManual"]);
+    const active=entries.get("active");
+    const next=new Date();
+    next.setUTCHours(4,15,0,0);
+    if(next.getTime()<=Date.now()) next.setUTCDate(next.getUTCDate()+1);
+    return {nextRunAt:next.toISOString(), active:active?{
+      source:active.source??"scheduled", startedAt:active.cutoff, phase:active.phase??"preparing",
+      retrying:!!active.errorAt
+    }:null, dailyQueued:entries.has("dailyDue"), last:entries.get("lastRun")??null,
+    manualReadyAt:(entries.get("lastManual")??0)+60_000};
+  }
+  async enqueueManual(now){
+    if(this.busy) return {status:"busy"};
+    this.busy=true;
+    try {
+      const items=await this.ctx.storage.get(["active","dailyDue","lastManual"]);
+      if(items.has("active")||items.has("dailyDue")) return {status:"busy"};
+      const retryAfter=(items.get("lastManual")??0)+60_000-now;
+      if(retryAfter>0) return {status:"cooldown",retryAfter:Math.ceil(retryAfter/1000)};
+      const run={runId:"manual-"+crypto.randomUUID(),cutoff:now,source:"manual",phase:"queued"};
+      // Set the alarm before accepting the command. It still observes the
+      // same durable active run that scheduled work uses.
+      await this.ctx.storage.setAlarm(now+1000);
+      await this.ctx.storage.put({active:run,lastManual:now});
+      return {status:"queued",startedAt:now};
+    } finally{this.busy=false;}
+  }
+  async schedule(now){
+    const queued=await this.ctx.storage.get("dailyDue");
+    if(!queued || queued<now) await this.ctx.storage.put("dailyDue",now);
+    if(this.busy){
+      await this.ctx.storage.setAlarm(Date.now()+2000);
+      return;
+    }
+    await this.run(now,true);
+  }
   async run(now,resumeOnly=false){
     if (this.busy) return {status:"busy"};
     this.busy=true;
+    let run;
     try {
-      const day=new Date(now).toISOString().slice(0,10);
-      const active=await this.ctx.storage.get("active");
-      if (!active && resumeOnly) return {status:"idle"};
-      const run=active??{runId:day,cutoff:now};
+      const entries=await this.ctx.storage.get(["active","dailyDue"]);
+      const active=entries.get("active");
+      const due=entries.get("dailyDue");
+      if (!active && !due && resumeOnly) return {status:"idle"};
+      const cutoff=due??now;
+      run=active??{runId:new Date(cutoff).toISOString().slice(0,10),cutoff,source:"scheduled",phase:"preparing"};
       if (!active) await this.ctx.storage.put("active",run);
-      if (!resumeOnly) await this.ctx.storage.setAlarm(Date.now()+60_000);
+      if (due && run.cutoff===due && run.source!=="manual") await this.ctx.storage.delete("dailyDue");
+      if (!resumeOnly || !active) await this.ctx.storage.setAlarm(Date.now()+60_000);
+      const {runId,cutoff:sealedCutoff}=run;
       const result=await runManifestStage({bucket:this.env.MANIFEST_INBOX,db:this.env.MANIFEST_DB,
-        ...run,evidencePolicy:hosted(this.env)?hostedPolicy:stagePolicy,requireFixture:!hosted(this.env)});
+        runId,cutoff:sealedCutoff,evidencePolicy:hosted(this.env)?hostedPolicy:stagePolicy,requireFixture:!hosted(this.env)});
       if (result.status==="pending") {
+        await this.ctx.storage.put("active",{runId,cutoff:sealedCutoff,source:run.source,phase:result.phase});
         await this.ctx.storage.setAlarm(Date.now()+2_000);
-        return {...result,runId:run.runId};
+        return {...result,runId};
       }
+      const stats=result.stats;
+      const last={source:run.source??"scheduled",startedAt:sealedCutoff,finishedAt:Date.now(),
+        status:result.complete>0?"complete":"empty",batches:result.complete,
+        deferredBatches:result.incomplete+result.conflicted+result.deferred,
+        received:stats?.receivedRecords??(result.complete===0?0:null),
+        added:stats&&Number.isSafeInteger(stats.moved)?stats.candidates-stats.alreadyKnown-stats.moved:result.complete===0?0:null,
+        duplicates:Number.isSafeInteger(stats?.receivedRecords)
+          ?stats.receivedRecords-stats.candidates-stats.conflicts-stats.invalid+stats.alreadyKnown:result.complete===0?0:null,
+        moved:stats?.moved??(result.complete===0?0:null),conflictingHandles:stats?.conflicts??0};
+      await this.ctx.storage.put("lastRun",last);
       await this.ctx.storage.delete("active");
-      await this.ctx.storage.deleteAlarm();
-      return {status:"complete",runId:run.runId,...result};
+      if(await this.ctx.storage.get("dailyDue")) await this.ctx.storage.setAlarm(Date.now()+1000);
+      // An already-set watchdog may wake once and find nothing to do. Do
+      // not delete it here: a concurrent cron delivery can have just armed it.
+      return {status:"complete",runId,...result};
+    } catch(error){
+      if(run) await this.ctx.storage.put("active",{...run,errorAt:Date.now()});
+      throw error;
     } finally {this.busy=false;}
   }
   async alarm(){
@@ -62,6 +120,12 @@ export default {
       // No public hostname or routes. Apps calls this after admin authentication.
       if(path==="/internal/manifest/inbox"&&request.method==="GET")
         return manifestInbox(request,env.MANIFEST_INBOX);
+      if(path==="/internal/manifest/processing"&&request.method==="GET")
+        return json(await runStub(env).status());
+      if(path==="/internal/manifest/processing"&&request.method==="POST"){
+        const result=await runStub(env).enqueueManual(Date.now());
+        return json(result,result.status==="busy"?409:result.status==="cooldown"?429:202);
+      }
       if(!approvedConnection(request,env))return json({error:"not_found"},404);
       if(path==="/api/blocktok/v1/policy"&&request.method==="GET"){
         const q=new URL(request.url).searchParams;
@@ -106,6 +170,7 @@ export default {
     return json({error:"not_found"},404);
   },
   async scheduled(event,env){
-    if (hosted(env)||env.BLOCKTOK_MANIFEST_LOCAL_STAGE==="enabled") await runStub(env).run(event.scheduledTime);
+    if (hosted(env)) await runStub(env).schedule(event.scheduledTime);
+    else if (env.BLOCKTOK_MANIFEST_LOCAL_STAGE==="enabled") await runStub(env).run(event.scheduledTime);
   }
 };
