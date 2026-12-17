@@ -24,7 +24,7 @@ import {
   cmsStore,
   type CmsStore
 } from "./server/cmsStore";
-import { type PolicyAudit, type PolicyState, type SamplePage, type Channels, CATALOG_INTAKE_STATUS, validWrite } from "./blocktok/shared/config";
+import { type PolicyAudit, type PolicyState, type SamplePage, type Channels, type CatalogIntakeStatus, CATALOG_INTAKE_STATUS, validWrite } from "./blocktok/shared/config";
 import { workerBridge } from "./blocktok/server/workerBridge";
 
 const DISCORD_AUTHORIZE_URL = "https://discord.com/oauth2/authorize";
@@ -55,6 +55,7 @@ export interface AppDependencies {
   useLocalReceiver?: boolean;
   blockTokConsoleReadOnly?: boolean;
   managedBlockTok?: {
+    catalog?: () => Promise<CatalogIntakeStatus>;
     get: () => Promise<PolicyState>;
     samples: (before?: number) => Promise<SamplePage>;
     builds: (request: Request) => Promise<string[] | null>;
@@ -672,13 +673,14 @@ export function createApp(deps: AppDependencies = {}) {
         const { policy, auditLog } = await deps.managedBlockTok.get();
         const channels: Channels = { ...policy.channels, stable: "latest" };
         const request = toWebRequest(req);
-        const [latestVersions, releasedBuilds] = await Promise.all([
+        const [latestVersions, releasedBuilds, catalogIntake] = await Promise.all([
           deps.managedBlockTok.resolve(request, channels),
-          deps.managedBlockTok.builds(request)
+          deps.managedBlockTok.builds(request),
+          deps.managedBlockTok.catalog?.() ?? CATALOG_INTAKE_STATUS
         ]);
         res.json({
           ...policy, channels, auditLog, managed: true, policyReadOnly: false,
-          latestVersions, releasedBuilds, catalogIntake: CATALOG_INTAKE_STATUS,
+          latestVersions, releasedBuilds, catalogIntake,
           bindings: deps.managedBlockTok.bindings()
         });
       } catch {

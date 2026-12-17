@@ -4,7 +4,7 @@ import type { DurableObjectNamespace, DurableObjectState, ExecutionContext } fro
 import { createApp } from "./server";
 import { createStateClients, DurableSiteState, type StateStorage } from "./server/durableState";
 import receiver, { getManagedRelease, listReleasedBuilds } from "./worker.mjs";
-import { BUILD_PAIR, type Channels } from "./blocktok/shared/config";
+import { BUILD_PAIR, CATALOG_INTAKE_STATUS, type Channels, type CatalogIntakeStatus } from "./blocktok/shared/config";
 export { BlockTokReportPublisher } from "./runtime.mjs";
 
 import { BuildDiscord } from "./server/buildDiscord";
@@ -37,6 +37,7 @@ export class GitHubManagement extends DurableObject {
 }
 
 interface SiteEnv extends Credentials {
+  BLOCKTOK_CATALOG_PILOT?: { fetch(request: Request | string): Promise<Response> };
   GITHUB_MANAGEMENT: DurableObjectNamespace;
   BUILD_NOTIFICATIONS: DurableObjectNamespace;
   NOTIFIER_KEY:string;
@@ -85,6 +86,28 @@ async function getPolicy(bindings: SiteEnv) {
   if ("error" in result || !result.state) throw new Error("Policy unavailable");
   return result.state;
 }
+const CATALOG_PARTS = "/api/blocktok/v1/manifest/parts";
+function pilotRequest(env: SiteEnv, request: Request) {
+  if (!env.BLOCKTOK_CATALOG_PILOT) return null;
+  const sanitized = new Request(request);
+  // Only Cloudflare's outer connection is trusted, never a client-supplied pilot header.
+  sanitized.headers.delete("X-BlockTok-Pilot-Source");
+  const source = request.headers.get("CF-Connecting-IP");
+  if (source) sanitized.headers.set("X-BlockTok-Pilot-Source", source);
+  return env.BLOCKTOK_CATALOG_PILOT.fetch(sanitized);
+}
+async function catalogStatus(env: SiteEnv): Promise<CatalogIntakeStatus> {
+  if (!env.BLOCKTOK_CATALOG_PILOT) return CATALOG_INTAKE_STATUS;
+  try {
+    const r = await env.BLOCKTOK_CATALOG_PILOT.fetch("https://catalog.internal/internal/manifest/status");
+    const s = await r.json() as {state?:string;acceptingUploads?:boolean};
+    if (r.ok && s.state === "owner_pilot" && s.acceptingUploads === true)
+      return {...CATALOG_INTAKE_STATUS,state:"owner_pilot",acceptingUploads:true};
+    if (r.ok && s.state === "disabled")
+      return {...CATALOG_INTAKE_STATUS,state:"disabled"};
+  } catch {}
+  return {...CATALOG_INTAKE_STATUS,state:"unavailable"};
+}
 const app = createApp({
   github: input => (bindings.GITHUB_MANAGEMENT.getByName("github-v1") as unknown as GitHubManagement).admin(input),
   notifications:async (...args)=>{
@@ -96,6 +119,7 @@ const app = createApp({
   },
   ...dependencies, useLocalReceiver: false,
   managedBlockTok: {
+    catalog: () => catalogStatus(bindings),
     get: () => getPolicy(bindings),
     samples: (before) => state(bindings).blockTokSamples(before),
     builds: (request) => listReleasedBuilds(new Request(bindings.APP_URL || request.url)),
@@ -154,6 +178,12 @@ export default {
     if(path==="/github/setup"){
       return new Response(null,{status:303,headers:{Location:"/admin/github?tab=settings","Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
     }
+    if (path === CATALOG_PARTS && request.method === "POST") {
+      try {
+        const forwarded = pilotRequest(bindings,request);
+        return forwarded ? await forwarded : Response.json({error:"not_found"},{status:404,headers:{"Cache-Control":"no-store"}});
+      } catch {return Response.json({error:"catalog_unavailable"},{status:503,headers:{"Cache-Control":"no-store"}});}
+    }
     if (isReceiver(path)) {
       // Manual uploads and readiness do not depend on policy storage. Only routes
       // making an automatic-collection or update decision consult it.
@@ -173,12 +203,24 @@ export default {
         }
         const { policy } = await getPolicy(bindings);
         if (policyQuery) ctx.waitUntil(state(bindings).recordSample(pair).catch(() => {}));
-        return receiver.fetch(request, Object.assign(Object.create(bindings), {
+        const result = await receiver.fetch(request, Object.assign(Object.create(bindings), {
           BLOCKTOK_MANAGED_POLICY: policy,
           BLOCKTOK_REGISTER_VERIFIED_TEST: policyQuery
             ? (tag: string, checkedPair: string) => state(bindings).registerVerifiedBlockTokTest(tag, checkedPair)
             : undefined
         }), ctx, policy.channels.preview);
+        if (policyQuery && pair === "1.3.5:286" && result.ok && bindings.BLOCKTOK_CATALOG_PILOT) {
+          try {
+            const grant = await pilotRequest(bindings,request);
+            if (grant?.ok) {
+              const body = await result.clone().json() as Record<string,unknown>;
+              const issued = await grant.json() as {manifestPolicy?:unknown};
+              if (issued.manifestPolicy)
+                return Response.json({...body,manifestPolicy:issued.manifestPolicy},{headers:{"Cache-Control":"no-store"}});
+            }
+          } catch { /* Diagnostic eligibility and update answers must survive a catalog outage. */ }
+        }
+        return result;
       } catch {
         return Response.json({ error: "policy_unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } });
       }

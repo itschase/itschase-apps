@@ -5,13 +5,12 @@ export const RELEASE_TAG = {
   preview: new RegExp("^v" + VERSION + "-preview\\.([1-9]\\d{0,7})$")
 };
 
-// Production does not mount the staging-only catalog receiver. Keep this
-// explicit so the admin can distinguish it from the live diagnostics path.
+// A local console without the private service binding has only the staging contract.
 export const CATALOG_INTAKE_STATUS = {
   state: "staging_only", acceptingUploads: false, method: "POST",
   path: "/api/blocktok/v1/manifest/parts"
 } as const;
-export type CatalogIntakeStatus = typeof CATALOG_INTAKE_STATUS;
+export type CatalogIntakeStatus = Omit<typeof CATALOG_INTAKE_STATUS,"state"|"acceptingUploads"> & {state:"staging_only"|"owner_pilot"|"disabled"|"unavailable";acceptingUploads:boolean};
 
 export type Channels = { stable: string; preview: string };
 export type ManagedPolicy = { revision: number; allowlist: string[]; denied?: string[]; channels: Channels };
