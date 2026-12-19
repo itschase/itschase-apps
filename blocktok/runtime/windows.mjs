@@ -1,4 +1,12 @@
+import { publicDiagnosticTranscript } from "./receiver.mjs";
+
 const WINDOW=30*60_000, WEEK=7*86400_000, RETENTION=7*86400;
+const GITHUB_BODY_BYTES=49_000, MAX_PUBLIC_BATCHES=100;
+const size=value=>new TextEncoder().encode(value).length;
+async function publicPayloadDigest(report){
+  const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(report)));
+  return Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,"0")).join("");
+}
 const ISSUE_API="https://api.github.com/repos/itschase/BlockTok/issues";
 const noStore={"Cache-Control":"private, no-store"};
 const answer=(body,status=200,headers={})=>Response.json(body,{status,headers:{...noStore,...headers}});
@@ -26,7 +34,7 @@ export class DiagnosticWindows {
     if(Number.isFinite(next))await this.storage.setAlarm(Math.max(next,this.now()+1000));
   }
   publish(batch){return this.within(()=>this.accept(batch));}
-  async accept({marker,sequence,digest,rows,report,prior,storedAck=false}){
+  async accept({marker,sequence,digest,rows,report,prior,storedAck=false,publicMode=null}){
     const now=this.now(), k=memberKey(marker), proofKey=storedKey(marker,sequence);
     const member=await this.storage.get(k)??{receipt:prior,pending:{},expiresAt:now+WEEK};
     if(sequence===member.receipt?.sequence)
@@ -38,6 +46,7 @@ export class DiagnosticWindows {
       const group=await this.storage.get(groupKey(pending.group));
       if(!group)return answer({error:"window_expired"},409);
       if(storedAck){
+        if(group.publicMode){group.publicMode=null;await this.storage.put(groupKey(group.id),group);}
         // Opting in on a replay of old TTL-based intake must preserve the raw log before promising storage.
         if(!saved?.persistent){
           const key=logPrefix(group.id)+marker+":"+String(sequence).padStart(6,"0");
@@ -55,16 +64,18 @@ export class DiagnosticWindows {
     }
     const head=Math.max(member.acceptedThrough??0,member.receipt?.sequence??0,...Object.keys(member.pending).map(Number));
     if(sequence!==head+1)return answer({error:"batch_out_of_order"},409);
+    const publicSubmission=!storedAck&&report?.blocktok==="1.3.5"&&["session","manual"].includes(publicMode)?publicMode:null;
     let group=member.open?await this.storage.get(groupKey(member.open)):null;
     const closed=group&&(group.issue||group.sealed||now>=group.dueAt);
     if(closed&&!group.issue&&!storedAck){await this.reschedule();return retry();}
     if(!group||closed){
       group={id:crypto.randomUUID(),targetIssue:group?.issue??member.issue??member.receipt?.issue??null,
         ...(group&&!group.issue?{after:group.id}:{}),
-        member:k,dueAt:now+WINDOW,retryAt:now+WINDOW,expiresAt:now+WEEK,logs:0,rows:0,firstAt:now};
+        member:k,dueAt:now+WINDOW,retryAt:now+WINDOW,expiresAt:now+WEEK,logs:0,rows:0,firstAt:now,publicMode:publicSubmission,firstSequence:sequence};
     }
     const reportKey=logPrefix(group.id)+marker+":"+String(sequence).padStart(6,"0");
-    const value=JSON.stringify({receivedAt:asTime(now),report});
+    if(group.publicMode!==publicSubmission)group.publicMode=null;
+    const value=JSON.stringify({receivedAt:asTime(now),report,publication:publicSubmission});
     // Stage with TTL so no orphaned raw object survives a failed metadata commit.
     await this.env.REPORTS.put(storedAck?stageKey(reportKey):reportKey,value,{expirationTtl:RETENTION});
     if(!storedAck)member.pending[sequence]={group:group.id,digest};
@@ -76,7 +87,7 @@ export class DiagnosticWindows {
     group.logs++;group.rows+=rows;
     const alarm=await this.storage.getAlarm();
     if(alarm===null||alarm>group.dueAt)await this.storage.setAlarm(group.dueAt);
-    const proof={group:group.id,digest,persistent:false};
+    const proof={group:group.id,digest,persistent:false,...(publicSubmission?{publicDigest:await publicPayloadDigest(report)}:{})};
     await this.storage.put({[k]:member,[groupKey(group.id)]:group,[proofKey]:proof});
     if(!storedAck)return retry();
     // The client may now discard its local copy, so pin the indexed log until it is filed.
@@ -140,6 +151,40 @@ export class DiagnosticWindows {
     for(const group of due.slice(0,3))await this.file(group);
     await this.reschedule();
   });}
+  async publicWindowBody(group, summary){
+    if(!["session","manual"].includes(group.publicMode)||!Number.isSafeInteger(group.logs)||group.logs<1||
+        group.logs>MAX_PUBLIC_BATCHES||!Number.isSafeInteger(group.firstSequence)||group.firstSequence<1||
+        !/^member:[a-f0-9]{64}$/.test(group.member??""))return null;
+    const prefix=logPrefix(group.id), member=group.member.slice("member:".length), expected=[];
+    for(let n=group.firstSequence;n<group.firstSequence+group.logs;n++)expected.push(prefix+member+":"+String(n).padStart(6,"0"));
+    const header=summary+"\n\nComplete redacted BlockTok 1.3.5 diagnostics:\n\n"+String.fromCharCode(96).repeat(3)+"text\n";
+    const tail="\n"+String.fromCharCode(96).repeat(3);
+    let bytes=size(header)+size(tail), rows=0;
+    const transcripts=[];
+    try{
+      const page=await this.env.REPORTS.list({prefix,limit:MAX_PUBLIC_BATCHES+1});
+      if(page?.list_complete!==true||!Array.isArray(page.keys)||page.keys.length!==expected.length)return null;
+      const actual=page.keys.map(entry=>entry.name).sort();
+      if(expected.some((name,i)=>actual[i]!==name))return null;
+      for(let i=0;i<expected.length;i++){
+        const raw=await this.env.REPORTS.get(expected[i]);
+        if(typeof raw!=="string")return null;
+        const data=JSON.parse(raw);
+        if(data.publication!==group.publicMode)return null;
+        const proof=await this.storage.get(storedKey(member,group.firstSequence+i));
+        if(proof?.group!==group.id||!proof.publicDigest||proof.publicDigest!==await publicPayloadDigest(data.report))return null;
+        const transcript=publicDiagnosticTranscript(data.report,group.publicMode);
+        if(transcript===null)return null;
+        rows+=data.report.events.length;
+        const section="Batch "+(i+1)+" of "+expected.length+"\n"+transcript;
+        bytes+=size(section)+(i?2:0);
+        if(bytes>GITHUB_BODY_BYTES)return null;
+        transcripts.push(section);
+      }
+      if(rows!==group.rows)return null;
+      return header+transcripts.join("\n\n")+tail;
+    }catch{return null;}
+  }
   async file(group){
     const now=this.now(), key=groupKey(group.id);
     const member=group.member?await this.storage.get(group.member):null;
@@ -167,9 +212,11 @@ export class DiagnosticWindows {
     }
     const marker="<!-- blocktok-diagnostic-window:"+group.id+" -->";
     const host="https://apps.itschase.workers.dev";
-    const body=marker+"\nBlockTok diagnostic intake window beginning "+asTime(group.firstAt)+".\n\n"+
-      "Received "+group.logs+" report batch(es) and "+group.rows+" event(s) before filing. Full diagnostics and later batches are kept out of the public issue.\n\n"+
+    const summary=marker+"\nBlockTok diagnostic intake window beginning "+asTime(group.firstAt)+".\n\n"+
+      "Received "+group.logs+" report batch(es) and "+group.rows+" event(s) before filing.";
+    const privateBody=summary+" Full diagnostics are kept out of this public post.\n\n"+
       "[Download full diagnostics (.log, Apps admin sign-in required)]("+host+"/api/admin/blocktok/diagnostic-log/"+group.id+")";
+    const body=await this.publicWindowBody(group,summary)??privateBody;
     group.sealed=true;
     const save=()=>this.storage.put(key,group);
     const postpone=async(seconds=60)=>{group.retryAt=now+1000*seconds;await save();};

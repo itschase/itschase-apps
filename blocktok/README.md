@@ -33,3 +33,7 @@ A client may explicitly opt into the stored acknowledgment contract on POST to t
 An opting-in client can send the next batch immediately after the 202. A sealed or due window does not have its deadline extended; the next arrival starts a new window with its own deadline. A subsequent window does not publish until its predecessor is reconciled, so it always posts to the same issue. Old clients that omit the header still wait for a GitHub publication receipt. Automatic upload eligibility still uses the exact per-build policy and requires consent.
 
 Logs acknowledged as stored remain private until publication; afterward their download expires after seven days. A staged log that failed to acquire a durable receipt is not promised indefinite storage. The Apps owner-only receiver UI and public summary wording are unchanged.
+
+### Legacy public opt-in in a window
+
+A new window can include a complete fenced transcript only if every included batch was accepted as the original, explicitly public schema-v3 BlockTok 1.3.5 format, without an opt-in stored acknowledgement. The transcript uses the legacy renderer's validated fields and excludes all private storage identifiers or request metadata. It is in the same single issue or comment as the summary. Versions other than 1.3.5, existing windows without recorded eligibility, mixed privacy modes, missing or inconsistent report data, and bodies that exceed the GitHub byte budget all keep the authenticated download with no partial public transcript.

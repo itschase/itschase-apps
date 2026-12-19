@@ -154,7 +154,8 @@ function createPublisherNamespace(getEnv: () => Record<string, unknown>) {
         instance = new BlockTokDelivery(storage, getEnv());
         instances.set(marker, instance);
       }
-      return instance;
+      return {publish:(batch:Parameters<BlockTokDelivery["publish"]>[0]&{publicMode?:string})=>batch.publicMode?
+        instance!.publish(batch):Response.json({error:"diagnostic_window_unavailable"},{status:503,headers:{"Cache-Control":"no-store","Retry-After":"60"}})};
     }
   };
 }

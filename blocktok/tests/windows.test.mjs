@@ -211,3 +211,74 @@ test("after the grace period a complete negative lookup permits one recovery",as
   assert.equal(f.posts.length,1);
   assert.equal((await queue.status()).pendingWindows,0);
 });
+
+const publicMarker="a".repeat(64);
+const publicReport=(version="1.3.5",size=1)=>({schema:3,blocktok:version,tiktok:"48.1.0",ios:"27.2.1",
+  counts:{skipped:0,trimmed:0,coalesced:0},events:Array.from({length:size},(_,i)=>[i+125,"interruption","observed",0,[],0,null])});
+const publicBatch=(f,sequence,report=publicReport(),extra={})=>({...f.batch(publicMarker,sequence,report),
+  rows:report.events.length,publicMode:"session",...extra});
+
+test("a public-authorized 1.3.5 window files one complete fenced log in the same issue",async t=>{
+  const f=fixture(t);
+  await f.open().publish(publicBatch(f,1));
+  await f.open().publish(publicBatch(f,2));
+  await f.open().flush();
+  assert.equal(f.posts.length,1);
+  const body=f.posts[0].data.body;
+  const fence=String.fromCharCode(96).repeat(3);
+  assert.ok(body.includes(fence+"text\n"));
+  assert.equal(body.split(fence).length,3);
+  assert.match(body,/Batch 1 of 2/);assert.match(body,/Batch 2 of 2/);
+  assert.equal((body.match(/125 ms \| interruption \| observed/g)??[]).length,2);
+  assert.doesNotMatch(body,/diag-group:|receivedAt|Apps admin sign-in required/);
+  assert.ok(!body.includes(publicMarker));
+  const first=await (await f.open().publish(publicBatch(f,1))).json();
+  const second=await (await f.open().publish(publicBatch(f,2))).json();
+  assert.equal(first.issue,101);assert.equal(second.issue,101);
+  await f.open().publish(publicBatch(f,3));
+  await f.open().flush();
+  assert.match(f.posts[1].url,/\/issues\/101\/comments$/);
+  assert.equal(f.posts[1].data.body.split(fence).length,3);
+});
+
+test("1.4.0 and stored-ack payloads never appear in the public issue even with a legacy eligibility value",async t=>{
+  const f=fixture(t);
+  await f.open().publish(publicBatch(f,1,publicReport("1.4.0")));
+  await f.open().flush();
+  assert.match(f.posts[0].data.body,/Apps admin sign-in required/);
+  assert.doesNotMatch(f.posts[0].data.body,/125 ms/);
+  const other={...publicBatch(f,1,publicReport(),{storedAck:true}),marker:"b".repeat(64)};
+  await f.open().publish(other);
+  await f.open().flush();
+  assert.match(f.posts[1].data.body,/Apps admin sign-in required/);
+  assert.doesNotMatch(f.posts[1].data.body,/125 ms/);
+});
+
+test("an oversized combined public report falls back to the private log without a partial transcript",async t=>{
+  const f=fixture(t);
+  await f.open().publish(publicBatch(f,1,publicReport("1.3.5",600)));
+  await f.open().publish(publicBatch(f,2,publicReport("1.3.5",600)));
+  await f.open().flush();
+  assert.match(f.posts[0].data.body,/1200 event/);
+  assert.match(f.posts[0].data.body,/Apps admin sign-in required/);
+  assert.doesNotMatch(f.posts[0].data.body,/Batch 1 of 2|125 ms/);
+});
+
+test("missing KV keys and changed public values fail closed to a private link",async t=>{
+  const f=fixture(t);
+  const a=publicBatch(f,1);
+  await f.open().publish(a);
+  await f.open().publish(publicBatch(f,2));
+  f.logs.delete([...f.logs.keys()][1]);
+  await f.open().flush();
+  assert.match(f.posts[0].data.body,/Apps admin sign-in required/);
+  assert.doesNotMatch(f.posts[0].data.body,/125 ms/);
+  const other={...a,marker:"c".repeat(64)};
+  await f.open().publish(other);
+  const last=[...f.logs.keys()].at(-1), saved=JSON.parse(f.logs.get(last));
+  saved.report.events[0][0]=555;
+  f.logs.set(last,JSON.stringify(saved));
+  await f.open().flush();
+  assert.match(f.posts[1].data.body,/Apps admin sign-in required/);
+  assert.doesNotMatch(f.posts[1].data.body,/555 ms/);
+});

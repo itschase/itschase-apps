@@ -439,3 +439,20 @@ test("stored ack opt-in never falls through to public publication and is explici
   await f.submit(v140);
   assert.equal(forwarded.storedAck,false);
 });
+
+test("queued wire eligibility is explicit and restricted to legacy public 1.3.5",async t=>{
+  const f=installFixture(t);f.env.BLOCKTOK_DIAGNOSTIC_WINDOWS="1";
+  let forwarded;
+  f.env.BLOCKTOK_REPORT_PUBLISHER={getByName:()=>({queuedPublish:input=>{
+    forwarded=input;return Response.json({},{status:503});
+  }})};
+  for(const [version,headers,expected] of [
+    ["1.3.5",{},"manual"],
+    ["1.3.5",{"X-BlockTok-Diagnostic-Ack":"stored-v1"},null],
+    ["1.4.0",{},null],
+    ["1.2.73",{},null]
+  ]){
+    await f.submit({...report(),blocktok:version},headers);
+    assert.equal(forwarded.publicMode,expected);
+  }
+});

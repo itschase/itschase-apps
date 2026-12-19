@@ -604,8 +604,9 @@ async function publishV3(request, env, ctx) {
   const input={api:ISSUE_API,marker,sequence:Number(ordinal),digest:await ticketMarker(body),rows:report.events.length,
     parts:diagnosticLogParts(report),version:report.blocktok,session,
     storedAck};
-  if(env.BLOCKTOK_DIAGNOSTIC_WINDOWS==="1")return await target.queuedPublish({...input,report});
-  return await target.publish(input);
+  const publicMode=!storedAck&&report.blocktok==="1.3.5"?(session?"session":"manual"):null;
+  if(env.BLOCKTOK_DIAGNOSTIC_WINDOWS==="1")return await target.queuedPublish({...input,report,publicMode});
+  return await target.publish({...input,publicMode});
 }
 
 async function receive(request, env, ctx) {
@@ -635,6 +636,29 @@ const preciseVersion = value => typeof value==="string"&&/^\d{1,3}\.\d{1,3}\.\d{
 async function ticketMarker(id) {
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(id)));
   return Array.from(hash,b=>b.toString(16).padStart(2,"0")).join("");
+}
+// Plain-text projection of the same validated fields used by diagnosticLogParts.
+// Revalidate stored bytes before generating any GitHub-visible content.
+export function publicDiagnosticTranscript(report, mode) {
+  if(!["session","manual"].includes(mode)||report?.blocktok!=="1.3.5"||!validReportV3(report,mode))return null;
+  const {schema,blocktok,tiktok,ios,counts,events}=report;
+  const lines=["Schema: "+schema+" | BlockTok: "+blocktok+" | TikTok: "+tiktok+" | iOS: "+ios,
+    "Skipped: "+counts.skipped+" | Trimmed: "+counts.trimmed+" | Coalesced: "+counts.coalesced];
+  for(const [time,scope,event,operation,details,visit,extra] of events){
+    let row=time+" ms | "+scope+" | "+event+" | operation "+operation+(visit?" | visit "+visit:"")+(details.length?" - "+details.join(" | "):"");
+    if(extra?.kind==="flag"){
+      row+=" | Flagged "+extra.content;
+      for(const [name,field] of Object.entries(extra.fields))
+        row+=" | "+name+": "+(field.status==="visible"?((name==="handle"?"@":"")+field.value):field.status);
+    }else if(extra?.kind==="ui"){
+      row+=" | "+extra.surface+" "+extra.coverage;
+      for(const [change,node,parent,role,region,visibility,attached] of extra.nodes)
+        row+=" | "+change+" "+node+" in "+parent+" ("+role+", "+region+", "+visibility+(attached?", attached)":", detached)");
+    }
+    lines.push(row);
+  }
+  const transcript=lines.join("\n");
+  return /[`]{3}|[\r\u2028\u2029]/.test(transcript)?null:transcript;
 }
 function diagnosticLogParts(report) {
   const {schema,blocktok,tiktok,ios,events}=report;
