@@ -73,6 +73,26 @@ export class DurableSiteState {
         kv.put(key, state);
       }
 
+      // Carry forward the exact previous production build's diagnostics policy.
+      // Apply once; later owner edits or explicit denials always take precedence.
+      const rolloutKey = "blocktok:rollout:1.4.0:287";
+      if (!kv.get(rolloutKey)) {
+        const before = state.policy, pair = "1.4.0:287";
+        if (before.allowlist.includes("1.3.5:286") && !before.allowlist.includes(pair) &&
+            !before.denied?.includes(pair) && before.allowlist.length < 32) {
+          const after = { ...before, revision: before.revision + 1, allowlist: [...before.allowlist, pair].sort() };
+          const audit = {
+            id: crypto.randomUUID(), timestamp: new Date().toISOString(), actorId: "blocktok-release",
+            note: "Carried forward opt-in diagnostic eligibility to the verified 1.4.0 build.",
+            before: before.allowlist, after: after.allowlist, added: [pair], removed: [],
+            beforeDenied: before.denied ?? [], afterDenied: before.denied ?? [],
+            beforeChannels: before.channels, afterChannels: before.channels
+          };
+          state = { policy: after, auditLog: [audit, ...state.auditLog].slice(0, 32) };
+          kv.put(key, state);
+        }
+        kv.put(rolloutKey, true);
+      }
       if (write === undefined) return { state };
       if (!actorId || !validWrite(write)) return { error: "invalid_config" as const };
       const before = state.policy;
