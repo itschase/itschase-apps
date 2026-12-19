@@ -4,6 +4,8 @@ const noStore={"Cache-Control":"private, no-store"};
 const answer=(body,status=200,headers={})=>Response.json(body,{status,headers:{...noStore,...headers}});
 const retry=()=>answer({error:"publication_pending"},503,{"Retry-After":"60"});
 const validGroup=id=>typeof id==="string"&&/^[a-f0-9-]{36}$/.test(id);
+const storedKey=(marker,n)=>"stored:"+marker+":"+n;
+const accepted=(sequence,digest,rows)=>answer({accepted:true,sequence,digest,rows},202);
 const groupKey=id=>"window:"+id;
 const memberKey=id=>"member:"+id;
 const logPrefix=id=>"diag-group:"+id+":";
@@ -23,36 +25,62 @@ export class DiagnosticWindows {
     if(Number.isFinite(next))await this.storage.setAlarm(Math.max(next,this.now()+1000));
   }
   publish(batch){return this.within(()=>this.accept(batch));}
-  async accept({marker,sequence,digest,rows,report,prior}){
-    const now=this.now(), k=memberKey(marker);
+  async accept({marker,sequence,digest,rows,report,prior,storedAck=false}){
+    const now=this.now(), k=memberKey(marker), proofKey=storedKey(marker,sequence);
     const member=await this.storage.get(k)??{receipt:prior,pending:{},expiresAt:now+WEEK};
     if(sequence===member.receipt?.sequence)
       return member.receipt.digest===digest?answer(member.receipt):answer({error:"batch_changed"},409);
-    const pending=member.pending[sequence];
+    const saved=await this.storage.get(proofKey);
+    const pending=saved??member.pending[sequence];
     if(pending){
       if(pending.digest!==digest)return answer({error:"batch_changed"},409);
       const group=await this.storage.get(groupKey(pending.group));
       if(!group)return answer({error:"window_expired"},409);
+      if(storedAck){
+        // Opting in on a replay of old TTL-based intake must preserve the raw log before promising storage.
+        if(!saved?.persistent){
+          const key=logPrefix(group.id)+marker+":"+String(sequence).padStart(6,"0");
+          await this.env.REPORTS.put(key,JSON.stringify({receivedAt:asTime(now),report}));
+          group.persistent=true;
+          await this.storage.put({[groupKey(group.id)]:group,[proofKey]:{group:group.id,digest,persistent:true}});
+          await this.reschedule();
+        }
+        return accepted(sequence,digest,rows);
+      }
       if(!group.issue){await this.reschedule();return retry();}
       if(sequence!==(member.receipt?.sequence??0)+1)return answer({error:"batch_out_of_order"},409);
       const receipt={published:true,sequence,digest,rows,issue:group.issue};
-      delete member.pending[sequence];member.receipt=receipt;
+      delete member.pending[sequence];member.receipt=receipt;member.issue=group.issue;
       await this.storage.put(k,member);
       return answer(receipt,201);
     }
-    const head=Math.max(member.receipt?.sequence??0,...Object.keys(member.pending).map(Number));
+    const head=Math.max(member.acceptedThrough??0,member.receipt?.sequence??0,...Object.keys(member.pending).map(Number));
     if(sequence!==head+1)return answer({error:"batch_out_of_order"},409);
     let group=member.open?await this.storage.get(groupKey(member.open)):null;
-    if(group&&!group.issue&&(group.sealed||now>=group.dueAt)){await this.reschedule();return retry();}
-    if(!group||group.issue)group={id:crypto.randomUUID(),targetIssue:group?.issue??member.receipt?.issue??null,dueAt:now+WINDOW,retryAt:now+WINDOW,expiresAt:now+WEEK,logs:0,rows:0,firstAt:now};
+    const closed=group&&(group.issue||group.sealed||now>=group.dueAt);
+    if(closed&&!group.issue&&!storedAck){await this.reschedule();return retry();}
+    if(!group||closed){
+      group={id:crypto.randomUUID(),targetIssue:group?.issue??member.issue??member.receipt?.issue??null,
+        ...(group&&!group.issue?{after:group.id}:{}),
+        member:k,dueAt:now+WINDOW,retryAt:now+WINDOW,expiresAt:now+WEEK,logs:0,rows:0,firstAt:now};
+    }
     const reportKey=logPrefix(group.id)+marker+":"+String(sequence).padStart(6,"0");
-    await this.env.REPORTS.put(reportKey,JSON.stringify({receivedAt:asTime(now),report}),{expirationTtl:RETENTION});
-    member.pending[sequence]={group:group.id,digest};member.open=group.id;member.expiresAt=group.expiresAt;
+    const value=JSON.stringify({receivedAt:asTime(now),report});
+    // Stage with TTL so no orphaned raw object survives a failed metadata commit.
+    await this.env.REPORTS.put(reportKey,value,{expirationTtl:RETENTION});
+    if(!storedAck)member.pending[sequence]={group:group.id,digest};
+    else group.persistent=true;
+    member.acceptedThrough=sequence;member.open=group.id;member.expiresAt=group.expiresAt;
     group.logs++;group.rows+=rows;
     const alarm=await this.storage.getAlarm();
     if(alarm===null||alarm>group.dueAt)await this.storage.setAlarm(group.dueAt);
-    await this.storage.put({[k]:member,[groupKey(group.id)]:group});
-    return retry();
+    const proof={group:group.id,digest,persistent:false};
+    await this.storage.put({[k]:member,[groupKey(group.id)]:group,[proofKey]:proof});
+    if(!storedAck)return retry();
+    // The client may now discard its local copy, so pin the indexed log until it is filed.
+    await this.env.REPORTS.put(reportKey,value);
+    await this.storage.put(proofKey,{...proof,persistent:true});
+    return accepted(sequence,digest,rows);
   }
   status(){return this.within(()=>this.snapshot());}
   async snapshot(){
@@ -70,20 +98,45 @@ export class DiagnosticWindows {
   });}
   alarm(){return this.within(async()=>{
     const now=this.now(), groups=[...(await this.storage.list({prefix:"window:"})).values()];
-    for(const group of groups.filter(g=>g.expiresAt<=now)){
+    const expired=new Set();
+    for(const group of groups.filter(g=>g.expiresAt<=now&&(g.issue||!g.persistent)).slice(0,2)){
+      // Legacy logs have KV expiry. New stored receipts keep logs until publication + seven days.
+      if(group.persistent){
+        let page,cursor;
+        do {
+          page=await this.env.REPORTS.list({prefix:logPrefix(group.id),limit:100,cursor});
+          for(const {name} of page.keys)await this.env.REPORTS.delete(name);
+          cursor=page.cursor;
+        }while(!page.list_complete);
+      }
       await this.storage.delete(groupKey(group.id));
+      expired.add(group.id);
+    }
+    if(expired.size){
+      const proofs=await this.storage.list({prefix:"stored:"});
+      for(const [key,proof] of proofs)if(expired.has(proof.group))await this.storage.delete(key);
     }
     // Clear expired session markers only with completed/expired windows, not at intake.
-    if(groups.some(g=>g.expiresAt<=now)){
+    if(expired.size){
       const members=await this.storage.list({prefix:"member:"});
-      for(const [key,m] of members)if(m.expiresAt<=now)await this.storage.delete(key);
+      for(const [key,m] of members)if(m.expiresAt<=now&&(!m.open||!await this.storage.get(groupKey(m.open))))await this.storage.delete(key);
     }
-    const due=groups.filter(g=>!g.issue&&g.retryAt<=now&&g.expiresAt>now).sort((a,b)=>a.firstAt-b.firstAt);
+    const due=groups.filter(g=>!g.issue&&g.retryAt<=now&&(g.persistent||g.expiresAt>now)).sort((a,b)=>a.firstAt-b.firstAt);
     for(const group of due.slice(0,3))await this.file(group);
     await this.reschedule();
   });}
   async file(group){
     const now=this.now(), key=groupKey(group.id);
+    const member=group.member?await this.storage.get(group.member):null;
+    if(group.after){
+      const before=await this.storage.get(groupKey(group.after));
+      if(before&&!before.issue||!before&&!member?.issue&&!group.targetIssue){
+        group.sealed=true;group.retryAt=now+60_000;
+        await this.storage.put(key,group);
+        return;
+      }
+      group.targetIssue=before?.issue??member?.issue??group.targetIssue;
+    }else group.targetIssue=group.targetIssue??member?.issue??null;
     const marker="<!-- blocktok-diagnostic-window:"+group.id+" -->";
     const host="https://apps.itschase.workers.dev";
     const body=marker+"\nBlockTok diagnostic intake window beginning "+asTime(group.firstAt)+".\n\n"+
@@ -125,11 +178,16 @@ export class DiagnosticWindows {
         if(!valid(issue))return;
       }
       group.issue=group.targetIssue??issue.number;
-      await save();
+      if(group.persistent)group.expiresAt=now+WEEK;
+      if(member){
+        member.issue=group.issue;member.expiresAt=Math.max(member.expiresAt,group.expiresAt);
+        await this.storage.put({[key]:group,[group.member]:member});
+      }else await save();
     }catch{/* Preserve the durable attempt marker and reconcile after the timeout. */}
   }
   async log(id){
-    if(!validGroup(id)||!await this.storage.get(groupKey(id)))return answer({error:"not_found"},404);
+    const group=validGroup(id)?await this.storage.get(groupKey(id)):null;
+    if(!group||group.issue&&group.expiresAt<=this.now())return answer({error:"not_found"},404);
     const kv=this.env.REPORTS;
     const prefix=logPrefix(id);
     const encoder=new TextEncoder();

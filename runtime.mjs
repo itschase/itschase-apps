@@ -16,9 +16,12 @@ export class BlockTokReportPublisher extends DurableObject {
 
   async queuedPublish(batch) {
     const legacy=await this.ctx.storage.get("delivery");
-    if (legacy?.pending) return this.delivery.publish(batch);
-    const {marker,sequence,digest,rows,report}=batch;
-    return this.env.BLOCKTOK_REPORT_PUBLISHER.getByName("diagnostic-windows-v1").acceptWindow({marker,sequence,digest,rows,report,prior:legacy?.receipt});
+    if (legacy?.pending) {
+      if(batch.storedAck)return Response.json({error:"storage_ack_unavailable"},{status:503,headers:{"Cache-Control":"no-store","Retry-After":"60"}});
+      return this.delivery.publish(batch);
+    }
+    const {marker,sequence,digest,rows,report,storedAck}=batch;
+    return this.env.BLOCKTOK_REPORT_PUBLISHER.getByName("diagnostic-windows-v1").acceptWindow({marker,sequence,digest,rows,report,storedAck,prior:legacy?.receipt});
   }
   acceptWindow(batch) {return this.windows.publish(batch);}
   windowStatus() {return this.windows.status();}

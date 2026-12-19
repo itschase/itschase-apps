@@ -575,6 +575,10 @@ function v3RejectedRows(report, publication) {
 async function publishV3(request, env, ctx) {
   if (request.headers.has("Origin")) return json({ error: "native_client_required" }, 403);
   const visibility = request.headers.get("BlockTok-Report-Visibility");
+  const ackMode=request.headers.get("X-BlockTok-Diagnostic-Ack");
+  if(ackMode!==null&&ackMode!=="stored-v1")return json({error:"unsupported_diagnostic_ack"},400);
+  const storedAck=ackMode==="stored-v1";
+  if(storedAck&&env.BLOCKTOK_DIAGNOSTIC_WINDOWS!=="1")return json({error:"storage_ack_unavailable"},503,{"Retry-After":"60"});
   const session = visibility === "public-session-v3";
   if (!session && visibility !== "public-github-v3") return json({ error: "invalid_report_visibility" }, 400);
   const id = request.headers.get("BlockTok-Submission") ?? "";
@@ -598,7 +602,8 @@ async function publishV3(request, env, ctx) {
   const marker = await ticketMarker([session ? "session" : "manual", report.blocktok, id].join(":"));
   const target=env.BLOCKTOK_REPORT_PUBLISHER.getByName(marker);
   const input={api:ISSUE_API,marker,sequence:Number(ordinal),digest:await ticketMarker(body),rows:report.events.length,
-    parts:diagnosticLogParts(report),version:report.blocktok,session};
+    parts:diagnosticLogParts(report),version:report.blocktok,session,
+    storedAck};
   if(env.BLOCKTOK_DIAGNOSTIC_WINDOWS==="1")return await target.queuedPublish({...input,report});
   return await target.publish(input);
 }

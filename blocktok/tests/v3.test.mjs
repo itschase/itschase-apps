@@ -417,3 +417,25 @@ test("a mixed invalid diagnostic batch identifies only invalid row indexes witho
   assert.equal((await receipt.json()).rows,2);
   assert.equal(issues.length,1);
 });
+
+test("stored ack opt-in never falls through to public publication and is explicit, not version-derived",async t=>{
+  const f=installFixture(t);
+  const v140={...report(),blocktok:"1.4.0"};
+  const header={"X-BlockTok-Diagnostic-Ack":"stored-v1"};
+  const disabled=await f.submit(v140,header);
+  assert.equal(disabled.status,503);
+  assert.equal((await disabled.json()).error,"storage_ack_unavailable");
+  assert.equal((await f.submit(v140,{"X-BlockTok-Diagnostic-Ack":"unsupported"})).status,400);
+  assert.equal(f.issues.length,0);
+  let forwarded;
+  f.env.BLOCKTOK_DIAGNOSTIC_WINDOWS="1";
+  f.env.BLOCKTOK_REPORT_PUBLISHER={getByName:()=>({queuedPublish:input=>{
+    forwarded=input;return Response.json({accepted:true,sequence:input.sequence,digest:input.digest,rows:input.rows},{status:202});
+  }})};
+  const queued=await f.submit(v140,header);
+  assert.equal(queued.status,202);
+  assert.equal(forwarded.storedAck,true);
+  assert.equal(forwarded.report.blocktok,"1.4.0");
+  await f.submit(v140);
+  assert.equal(forwarded.storedAck,false);
+});
