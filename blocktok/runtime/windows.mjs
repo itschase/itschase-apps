@@ -96,7 +96,8 @@ export class DiagnosticWindows {
     const pending=groups.filter(group=>!group.issue);
     return {pendingWindows:pending.length,pendingReports:pending.reduce((n,g)=>n+g.logs,0),
       nextAt:pending.length?asTime(Math.min(...pending.map(g=>g.retryAt))):null,
-      reconciling:pending.filter(g=>g.attemptedAt).length};
+      reconciling:pending.filter(g=>g.attemptedAt).length,
+      lastError:pending.find(g=>g.lastError)?.lastError??null};
   }
   flush(){return this.within(async()=>{
     const groups=[...(await this.storage.list({prefix:"window:"})).values()].filter(g=>!g.issue).sort((a,b)=>a.firstAt-b.firstAt);
@@ -166,6 +167,10 @@ export class DiagnosticWindows {
     group.sealed=true;
     const save=()=>this.storage.put(key,group);
     const postpone=async(seconds=60)=>{group.retryAt=now+1000*seconds;await save();};
+    const defer=async(reason,seconds=60)=>{
+      if(group.lastError!==reason)console.warn("BlockTok diagnostic publication deferred",reason);
+      group.lastError=reason;await postpone(seconds);
+    };
     // Persist the sealed window and its reconciliation timer before any external write.
     await postpone();
     await this.reschedule();
@@ -175,36 +180,42 @@ export class DiagnosticWindows {
       ...(payload?{body:JSON.stringify(payload)}:{})});
     const target=group.targetIssue?ISSUE_API+"/"+group.targetIssue+"/comments":ISSUE_API;
     const valid=row=>!!row?.body?.startsWith(marker)&&(group.targetIssue?Number.isSafeInteger(row?.id):!row.pull_request&&Number.isSafeInteger(row.number)&&row.number>0);
-    if(!this.env.GITHUB_ISSUE_CREATE_TOKEN)return;
+    if(!this.env.GITHUB_ISSUE_CREATE_TOKEN)return defer("github_credentials_unavailable",300);
     try{
       let issue;
       if(group.attemptedAt){
         const recent=await call(target+"?per_page=100&since="+encodeURIComponent(asTime(group.attemptedAt-2000))+(group.targetIssue?"":"&state=all&sort=created&direction=desc"));
-        if(!recent.ok)return;
+        if(!recent.ok)return defer("github_reconcile_http_"+recent.status,300);
         const records=await recent.json();
         issue=Array.isArray(records)?records.find(valid):null;
-        if(!issue)return; // Never repeat an ambiguous issue POST.
+        if(!issue)return defer("github_publication_unconfirmed",300); // Never repeat an ambiguous issue POST.
       }else{
-        if(!(await this.env.REPORT_LIMIT.limit({key:"blocktok-issue-create:global"})).success)return;
+        // The queue is serialized and processes at most three windows per wake.
+        // Enforce the write budget durably here; do not depend on a request-colo
+        // rate limiter when an alarm or cron wakes up without an HTTP request.
+        const limitKey="github-write-budget", budget=await this.storage.get(limitKey);
+        if(budget?.until>now && budget.count>=6)return defer("publication_budget");
+        await this.storage.put(limitKey,budget?.until>now?{...budget,count:budget.count+1}:{until:now+60_000,count:1});
         group.attemptedAt=now;
         await save();
         const rsp=await call(target,group.targetIssue?{body}:{title:"BlockTok diagnostic intake ("+group.id.slice(0,8)+")",body,labels:["bug"]});
         if(rsp.status!==201){
           if([400,401,403,404,410,422,429].includes(rsp.status))delete group.attemptedAt;
           const wait=Number(rsp.headers.get("Retry-After"));
-          await postpone(wait>60?Math.min(wait,86400):60);
+          await defer("github_post_http_"+rsp.status,wait>60?Math.min(wait,86400):60);
           return;
         }
         issue=await rsp.json();
-        if(!valid(issue))return;
+        if(!valid(issue))return defer("github_response_unconfirmed");
       }
+      delete group.lastError;
       group.issue=group.targetIssue??issue.number;
       if(group.persistent)group.expiresAt=now+WEEK;
       if(member){
         member.issue=group.issue;member.expiresAt=Math.max(member.expiresAt,group.expiresAt);
         await this.storage.put({[key]:group,[group.member]:member});
       }else await save();
-    }catch{/* Preserve the durable attempt marker and reconcile after the timeout. */}
+    }catch{await defer(group.attemptedAt?"github_request_unconfirmed":"publication_preflight_failed");}
   }
   async log(id){
     const group=validGroup(id)?await this.storage.get(groupKey(id)):null;

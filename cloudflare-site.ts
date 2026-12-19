@@ -186,6 +186,12 @@ function isBackend(path: string) {
   return path === "/api" || path.startsWith("/api/") || path === "/auth" || path.startsWith("/auth/");
 }
 export default {
+  async scheduled(_event: unknown, env: SiteEnv) {
+    if(env.BLOCKTOK_DIAGNOSTIC_WINDOWS!=="1" || !env.BLOCKTOK_REPORT_PUBLISHER)return;
+    const queue=(env.BLOCKTOK_REPORT_PUBLISHER as {getByName(name:string):{processDueWindows():Promise<{pendingWindows:number;lastError:string|null}>}}).getByName("diagnostic-windows-v1");
+    const status=await queue.processDueWindows();
+    if(status.lastError)console.warn("BlockTok diagnostic queue still pending",status.pendingWindows,status.lastError);
+  },
   async queue(batch:MessageBatch,env:SiteEnv){
     for(const message of batch.messages){
       try{

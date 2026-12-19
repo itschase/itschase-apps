@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 
-type Queue = {pendingWindows:number;pendingReports:number;nextAt:string|null;reconciling:number};
+type Queue = {pendingWindows:number;pendingReports:number;nextAt:string|null;reconciling:number;lastError?:string|null};
 const path="/api/admin/blocktok/diagnostic-window";
 
 export function DiagnosticWindows(){
@@ -32,6 +32,7 @@ export function DiagnosticWindows(){
       {" · "}<strong>{queue?.pendingReports ?? "—"}</strong> queued report {queue?.pendingReports===1?"batch":"batches"}
     </div>
     {queue?.nextAt && <p className="text-sm text-muted-foreground">Next attempt: {new Date(queue.nextAt).toLocaleString()}</p>}
+    {queue?.lastError && <p className="text-sm text-muted-foreground">Last posting status: {queue.lastError.replaceAll("_"," ")}. Logs remain queued.</p>}
     {!!queue?.reconciling && <p className="text-sm text-muted-foreground">Confirming whether GitHub received a post before attempting any new write.</p>}
     <div className="flex flex-wrap gap-2">
       <Button size="sm" onClick={()=>void run(true)} disabled={busy||!queue?.pendingWindows}>Post oldest window now</Button>
