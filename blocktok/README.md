@@ -37,3 +37,7 @@ Logs acknowledged as stored remain private until publication; afterward their do
 ### Legacy public opt-in in a window
 
 A new window can include a complete fenced transcript only if every included batch was accepted as the original, explicitly public schema-v3 BlockTok 1.3.5 format, without an opt-in stored acknowledgement. The transcript uses the legacy renderer's validated fields and excludes all private storage identifiers or request metadata. It is in the same single issue or comment as the summary. Versions other than 1.3.5, existing windows without recorded eligibility, mixed privacy modes, missing or inconsistent report data, and bodies that exceed the GitHub byte budget all keep the authenticated download with no partial public transcript.
+
+### Disclosed public inline diagnostics for 1.4.0
+
+An opting-in 1.4.0 client can request public inline publication by explicitly supplying both BlockTok-Publication: github-inline-v1 and X-BlockTok-Diagnostic-Ack: stored-v1. Origin restrictions, schema validation, and the exact approved build and consent checks for automatic diagnostics still apply. A verified storage receipt stays independent of GitHub availability. The grant is fixed when each batch is first accepted and is not upgraded by retries. If any batch in a window did not use the same public mode, or if any validated data is missing or too large for one GitHub body, the complete log stays at its authenticated private download. Existing private 1.4.0 windows are unchanged.

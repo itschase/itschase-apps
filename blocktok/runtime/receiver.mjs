@@ -578,6 +578,9 @@ async function publishV3(request, env, ctx) {
   const ackMode=request.headers.get("X-BlockTok-Diagnostic-Ack");
   if(ackMode!==null&&ackMode!=="stored-v1")return json({error:"unsupported_diagnostic_ack"},400);
   const storedAck=ackMode==="stored-v1";
+  const publication=request.headers.get("BlockTok-Publication");
+  if(publication!==null&&(publication!=="github-inline-v1"||!storedAck))
+    return json({error:"unsupported_diagnostic_publication"},400);
   if(storedAck&&env.BLOCKTOK_DIAGNOSTIC_WINDOWS!=="1")return json({error:"storage_ack_unavailable"},503,{"Retry-After":"60"});
   const session = visibility === "public-session-v3";
   if (!session && visibility !== "public-github-v3") return json({ error: "invalid_report_visibility" }, 400);
@@ -591,6 +594,7 @@ async function publishV3(request, env, ctx) {
   if (!success) return json({ error: "try_later" }, 429, { "Retry-After": "60" });
   const [status, report, body, invalidRows] = await readReport(request, session ? "session" : "manual");
   if (!report) return json({ error: "invalid_report", ...(invalidRows ? { invalidRows } : {}) }, status);
+  if(publication!==null&&report.blocktok!=="1.4.0")return json({error:"unsupported_diagnostic_publication"},400);
   if (session) {
     if (request.headers.get("BlockTok-Consent") !== "granted") return json({error:"automatic_logging_disabled"},403);
     const allowed = await autoLogAllowed(env, report.blocktok, request.headers.get("BlockTok-Preview") ?? "",request,ctx);
@@ -605,7 +609,8 @@ async function publishV3(request, env, ctx) {
   const input={api:ISSUE_API,marker,sequence:Number(ordinal),digest:await ticketMarker(body),rows:report.events.length,
     parts:diagnosticLogParts(report),version:report.blocktok,session,
     storedAck};
-  const publicMode=!storedAck&&report.blocktok==="1.3.5"?(session?"session":"manual"):null;
+  const scope=session?"session":"manual";
+  const publicMode=publication==="github-inline-v1"?"inline-v1:"+scope:!storedAck&&report.blocktok==="1.3.5"?scope:null;
   if(env.BLOCKTOK_DIAGNOSTIC_WINDOWS==="1")return await target.queuedPublish({...input,report,publicMode});
   return await target.publish({...input,publicMode});
 }
@@ -643,8 +648,14 @@ async function ticketMarker(id) {
 export function validatedDiagnosticVersion(report) {
   return validReportV3(report,"manual")?report.blocktok:null;
 }
+export function eligibleDiagnosticPublicMode(report, mode, storedAck) {
+  const inline=mode==="inline-v1:session"||mode==="inline-v1:manual";
+  return inline?(storedAck===true&&report?.blocktok==="1.4.0"?mode:null):
+    !storedAck&&report?.blocktok==="1.3.5"&&["session","manual"].includes(mode)?mode:null;
+}
 export function publicDiagnosticTranscript(report, mode) {
-  if(!["session","manual"].includes(mode)||report?.blocktok!=="1.3.5"||!validReportV3(report,mode))return null;
+  const inline=mode==="inline-v1:session"||mode==="inline-v1:manual";
+  if(!eligibleDiagnosticPublicMode(report,mode,inline)||!validReportV3(report,inline?mode.slice("inline-v1:".length):mode))return null;
   const {schema,blocktok,tiktok,ios,counts,events}=report;
   const lines=["Schema: "+schema+" | BlockTok: "+blocktok+" | TikTok: "+tiktok+" | iOS: "+ios,
     "Skipped: "+counts.skipped+" | Trimmed: "+counts.trimmed+" | Coalesced: "+counts.coalesced];

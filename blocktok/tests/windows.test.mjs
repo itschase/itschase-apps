@@ -356,3 +356,51 @@ test("legacy title version recovery requires a complete same-version validated w
   await f.open().flush();
   assert.match(f.posts[2].data.title,/^BlockTok diagnostic session \(/);
 });
+
+const inlineBatch=(f,sequence,extra={})=>({...publicBatch(f,sequence,publicReport("1.4.0"),
+  {storedAck:true,publicMode:"inline-v1:session",version:"1.4.0"}),...extra});
+
+test("disclosed 1.4.0 receives privately at once, then files one complete redacted log in its original issue",async t=>{
+  const f=fixture(t),first=inlineBatch(f,1),second=inlineBatch(f,2);
+  const a=await f.open().publish(first);
+  assert.equal(a.status,202);
+  assert.deepEqual(await a.json(),{accepted:true,sequence:1,digest:first.digest,rows:1});
+  assert.equal((await f.open().publish(first)).status,202);
+  assert.equal((await f.open().publish({...first,publicMode:null})).status,409);
+  const due=(await f.open().status()).nextAt;
+  f.advance(29*60_000);
+  assert.equal((await f.open().publish(second)).status,202);
+  assert.equal((await f.open().status()).nextAt,due);
+  assert.equal(f.posts.length,0);
+  f.advance(60_000);
+  await f.open().alarm();
+  assert.equal(f.posts.length,1);
+  const {data}=f.posts[0], fence=String.fromCharCode(96).repeat(3);
+  assert.match(data.title,/^BlockTok 1\.4\.0 diagnostic session \(/);
+  assert.equal(data.body.split(fence).length,3);
+  assert.equal((data.body.match(/125 ms \| interruption \| observed/g)||[]).length,2);
+  assert.doesNotMatch(data.body,/Apps admin sign-in|Received 2 report/);
+  assert.equal((await f.open().publish(inlineBatch(f,3))).status,202);
+  await f.open().flush();
+  assert.match(f.posts[1].url,/\/issues\/101\/comments$/);
+});
+
+test("a late public header cannot promote a private 1.4.0 receipt or mixed window",async t=>{
+  const f=fixture(t),privateFirst=inlineBatch(f,1,{publicMode:null});
+  assert.equal((await f.open().publish(privateFirst)).status,202);
+  assert.equal((await f.open().publish(inlineBatch(f,1))).status,409);
+  assert.equal((await f.open().publish(inlineBatch(f,2))).status,202);
+  await f.open().flush();
+  assert.match(f.posts[0].data.body,/Apps admin sign-in required/);
+  assert.doesNotMatch(f.posts[0].data.body,/125 ms/);
+});
+
+test("interrupted pin rescue preserves the exact original 1.4.0 grant and full log",async t=>{
+  const f=fixture(t),batch=inlineBatch(f,1);
+  f.failPin();
+  await assert.rejects(f.open().publish(batch),/log pin interrupted/);
+  await f.open().flush();
+  assert.equal(f.posts.length,1);
+  assert.match(f.posts[0].data.body,/125 ms/);
+  assert.equal((await f.open().publish(batch)).status,202);
+});

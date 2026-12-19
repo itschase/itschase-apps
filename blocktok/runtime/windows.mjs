@@ -1,8 +1,9 @@
-import { publicDiagnosticTranscript, validatedDiagnosticVersion } from "./receiver.mjs";
+import { eligibleDiagnosticPublicMode, publicDiagnosticTranscript, validatedDiagnosticVersion } from "./receiver.mjs";
 
 const WINDOW=30*60_000, WEEK=7*86400_000, RETENTION=7*86400;
 const GITHUB_BODY_BYTES=49_000, MAX_PUBLIC_BATCHES=100, MAX_TITLE_RECOVERY_BATCHES=12;
 const size=value=>new TextEncoder().encode(value).length;
+const inlineMode=mode=>mode==="inline-v1:session"||mode==="inline-v1:manual";
 async function publicPayloadDigest(report){
   const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(report)));
   return Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,"0")).join("");
@@ -38,20 +39,26 @@ export class DiagnosticWindows {
   async accept({marker,sequence,digest,rows,report,prior,storedAck=false,publicMode=null,version=null}){
     const now=this.now(), k=memberKey(marker), proofKey=storedKey(marker,sequence);
     const member=await this.storage.get(k)??{receipt:prior,pending:{},expiresAt:now+WEEK};
+    const publicSubmission=eligibleDiagnosticPublicMode(report,publicMode,storedAck);
+    const saved=await this.storage.get(proofKey);
+    const priorMode=saved?.publication??null;
+    // An explicit grant (or its absence) belongs to the first durable acceptance.
+    if((inlineMode(publicSubmission)||inlineMode(priorMode))&&
+        (saved||member.pending[sequence]||sequence===member.receipt?.sequence)&&priorMode!==publicSubmission)
+      return answer({error:"publication_mode_changed"},409);
     if(sequence===member.receipt?.sequence)
       return member.receipt.digest===digest?answer(member.receipt):answer({error:"batch_changed"},409);
-    const saved=await this.storage.get(proofKey);
     const pending=saved??member.pending[sequence];
     if(pending){
       if(pending.digest!==digest)return answer({error:"batch_changed"},409);
       const group=await this.storage.get(groupKey(pending.group));
       if(!group)return answer({error:"window_expired"},409);
       if(storedAck){
-        if(group.publicMode){group.publicMode=null;await this.storage.put(groupKey(group.id),group);}
+        if(group.publicMode&&!inlineMode(publicSubmission)){group.publicMode=null;await this.storage.put(groupKey(group.id),group);}
         // Opting in on a replay of old TTL-based intake must preserve the raw log before promising storage.
         if(!saved?.persistent){
           const key=logPrefix(group.id)+marker+":"+String(sequence).padStart(6,"0");
-          await this.pin(group,sequence,key,proofKey,digest,JSON.stringify({receivedAt:asTime(now),report}));
+          await this.pin(group,sequence,key,proofKey,digest,JSON.stringify({receivedAt:asTime(now),report,publication:priorMode}));
           await this.reschedule();
         }
         return accepted(sequence,digest,rows);
@@ -65,7 +72,6 @@ export class DiagnosticWindows {
     }
     const head=Math.max(member.acceptedThrough??0,member.receipt?.sequence??0,...Object.keys(member.pending).map(Number));
     if(sequence!==head+1)return answer({error:"batch_out_of_order"},409);
-    const publicSubmission=!storedAck&&report?.blocktok==="1.3.5"&&["session","manual"].includes(publicMode)?publicMode:null;
     const acceptedVersion=version===report?.blocktok?versionLabel(version):null;
     let group=member.open?await this.storage.get(groupKey(member.open)):null;
     const closed=group&&(group.issue||group.sealed||now>=group.dueAt);
@@ -90,7 +96,7 @@ export class DiagnosticWindows {
     group.logs++;group.rows+=rows;
     const alarm=await this.storage.getAlarm();
     if(alarm===null||alarm>group.dueAt)await this.storage.setAlarm(group.dueAt);
-    const proof={group:group.id,digest,persistent:false,...(publicSubmission?{publicDigest:await publicPayloadDigest(report)}:{})};
+    const proof={group:group.id,digest,persistent:false,publication:publicSubmission,...(publicSubmission?{publicDigest:await publicPayloadDigest(report)}:{})};
     await this.storage.put({[k]:member,[groupKey(group.id)]:group,[proofKey]:proof});
     if(!storedAck)return retry();
     // The client may now discard its local copy, so pin the indexed log until it is filed.
@@ -99,10 +105,17 @@ export class DiagnosticWindows {
   }
   async pin(group,sequence,reportKey,proofKey,digest,value){
     // Staging and publication use different KV keys, avoiding per-key write-rate limits.
+    const proof=await this.storage.get(proofKey);
+    if(proof&&(proof.group!==group.id||proof.digest!==digest))throw Error("inconsistent_diagnostic_proof");
+    if(inlineMode(proof?.publication)){
+      const data=JSON.parse(value);
+      if(data.publication!==proof.publication||!proof.publicDigest||
+          proof.publicDigest!==await publicPayloadDigest(data.report))throw Error("inconsistent_diagnostic_publication");
+    }
     await this.env.REPORTS.put(reportKey,value);
     if(group.pins)delete group.pins[sequence];
     group.persistent=true;
-    await this.storage.put({[groupKey(group.id)]:group,[proofKey]:{group:group.id,digest,persistent:true}});
+    await this.storage.put({[groupKey(group.id)]:group,[proofKey]:{...proof,group:group.id,digest,persistent:true}});
   }
   recoverOnce(){return this.within(async()=>{
     const key="recovered:startup-v1";
@@ -173,7 +186,7 @@ export class DiagnosticWindows {
     await this.reschedule();
   });}
   async publicWindowBody(group, marker){
-    if(!["session","manual"].includes(group.publicMode)||!Number.isSafeInteger(group.logs)||group.logs<1||
+    if(!(["session","manual"].includes(group.publicMode)||inlineMode(group.publicMode))||!Number.isSafeInteger(group.logs)||group.logs<1||
         group.logs>MAX_PUBLIC_BATCHES||!Number.isSafeInteger(group.firstSequence)||group.firstSequence<1||
         !/^member:[a-f0-9]{64}$/.test(group.member??""))return null;
     const prefix=logPrefix(group.id), member=group.member.slice("member:".length), expected=[];
@@ -193,7 +206,8 @@ export class DiagnosticWindows {
         const data=JSON.parse(raw);
         if(data.publication!==group.publicMode)return null;
         const proof=await this.storage.get(storedKey(member,group.firstSequence+i));
-        if(proof?.group!==group.id||!proof.publicDigest||proof.publicDigest!==await publicPayloadDigest(data.report))return null;
+        if(proof?.group!==group.id||!proof.publicDigest||inlineMode(group.publicMode)&&proof.publication!==group.publicMode||
+            proof.publicDigest!==await publicPayloadDigest(data.report))return null;
         const transcript=publicDiagnosticTranscript(data.report,group.publicMode);
         if(transcript===null)return null;
         rows+=data.report.events.length;

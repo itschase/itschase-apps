@@ -461,3 +461,29 @@ test("queued wire eligibility is explicit and restricted to legacy public 1.3.5"
     assert.equal(forwarded.publicMode,expected);
   }
 });
+
+test("1.4.0 inline publication is explicit, stored-only, and still requires exact automatic policy",async t=>{
+  const f=installFixture(t);f.env.BLOCKTOK_DIAGNOSTIC_WINDOWS="1";
+  let forwarded;
+  f.env.BLOCKTOK_REPORT_PUBLISHER={getByName:()=>({queuedPublish:input=>{
+    forwarded=input;return Response.json({accepted:true,sequence:input.sequence,digest:input.digest,rows:input.rows},{status:202});
+  }})};
+  const opt={"BlockTok-Publication":"github-inline-v1","X-BlockTok-Diagnostic-Ack":"stored-v1"};
+  const v140={...report([[0,"interruption","observed",0,[],0,null]]),blocktok:"1.4.0"};
+  assert.equal((await f.submit(v140,{"BlockTok-Publication":"github-inline-v1"})).status,400);
+  assert.equal((await f.submit(v140,{...opt,"BlockTok-Publication":"future-mode"})).status,400);
+  assert.equal((await f.submit({...v140,blocktok:"1.4.1"},opt)).status,400);
+  const receipt=await f.submit(v140,opt);
+  assert.equal(receipt.status,202);
+  assert.match((await receipt.json()).digest,/^[a-f0-9]{64}$/);
+  assert.equal(forwarded.publicMode,"inline-v1:manual");
+  assert.equal((await f.submit(v140,{"X-BlockTok-Diagnostic-Ack":"stored-v1"})).status,202);
+  assert.equal(forwarded.publicMode,null);
+  f.env.BLOCKTOK_AUTO_LOG_BUILDS="1.4.0:287";
+  const auto={...opt,"BlockTok-Report-Visibility":"public-session-v3","BlockTok-Preview":"287"};
+  assert.equal((await f.submit(v140,auto)).status,403);
+  assert.equal((await f.submit(v140,{...auto,"BlockTok-Consent":"granted","BlockTok-Preview":"288"})).status,403);
+  assert.equal((await f.submit(v140,{...auto,"BlockTok-Consent":"granted"})).status,202);
+  assert.equal(forwarded.publicMode,"inline-v1:session");
+  assert.equal(f.issues.length,0);
+});
