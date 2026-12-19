@@ -48,6 +48,16 @@ export function CatalogManifest(){
   const [search,setSearch]=React.useState<Search|null>(null);
   const [searchError,setSearchError]=React.useState("");
   const [searching,setSearching]=React.useState(false);
+  const [publishing,setPublishing]=React.useState(false);
+  const [publishStatus,setPublishStatus]=React.useState("");
+  async function publishCount(){
+    setPublishing(true);setPublishStatus("");
+    try{
+      const result=await apiJson<{count:number;changed:boolean}>("/api/admin/blocktok/blacklist-count",{method:"POST"});
+      setPublishStatus((result.changed?"Public count updated: ":"Public count already current: ")+result.count.toLocaleString()+".");
+    }catch(err){setPublishStatus(err instanceof ApiError&&err.status===409?"A catalog run is busy. Try again shortly.":"The public count could not be updated.");}
+    finally{setPublishing(false);}
+  }
   async function submit(e:React.FormEvent<HTMLFormElement>){
     e.preventDefault();
     if(searching)return;
@@ -62,8 +72,10 @@ export function CatalogManifest(){
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><h2 id="stored-catalog-title" className="text-lg font-semibold">Stored creator manifest</h2>
         <p className="mt-1 text-sm text-muted-foreground">These usernames are already saved in the private, deduplicated catalog. Pending uploads stay in Receivers until a catalog run commits them.</p></div>
-      <Button size="sm" variant="outline" onClick={()=>{setSelected(null);setSearch(null);setSearchError("");page.reset();}}>Refresh manifest</Button>
+      <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={()=>{setSelected(null);setSearch(null);setSearchError("");page.reset();}}>Refresh manifest</Button>
+      <Button size="sm" variant="outline" disabled={publishing} onClick={()=>void publishCount()}>{publishing?"Updating count…":"Update public blacklist count"}</Button></div>
     </div>
+    {publishStatus&&<p role="status" className="text-sm text-muted-foreground">{publishStatus}</p>}
     {page.data && <dl className="grid gap-2 sm:grid-cols-3">
       {([["Total saved",page.data.totals.shop+page.data.totals.series],["Shop",page.data.totals.shop],["Short Drama Series",page.data.totals.series]] as const).map(([label,count])=>
         <div key={label} className="rounded-lg border bg-card p-3"><dt className="text-sm text-muted-foreground">{label}</dt><dd className="mt-1 font-semibold tabular-nums">{count.toLocaleString()}</dd></div>)}

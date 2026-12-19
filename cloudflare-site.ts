@@ -2,6 +2,7 @@ import { DurableObject, env } from "cloudflare:workers";
 import { httpServerHandler } from "cloudflare:node";
 import type { DurableObjectNamespace, DurableObjectState, ExecutionContext } from "@cloudflare/workers-types";
 import { createApp } from "./server";
+import { serveBlacklistCount } from "./blocktok/server/blacklistCount";
 import { createStateClients, DurableSiteState, type StateStorage } from "./server/durableState";
 import receiver, { getManagedRelease, listReleasedBuilds } from "./worker.mjs";
 import { BUILD_PAIR, CATALOG_INTAKE_STATUS, type Channels, type CatalogIntakeStatus } from "./blocktok/shared/config";
@@ -128,6 +129,10 @@ const app = createApp({
     if (!pilot) return Promise.resolve(Response.json({error:"intake_unavailable"},{status:503}));
     return pilot.fetch("https://catalog.internal/internal/manifest/inbox" + query);
   },
+  blockTokBlacklistCountRefresh: () => {
+    const pilot = bindings.BLOCKTOK_CATALOG_PILOT;
+    return pilot ? pilot.fetch(new Request("https://catalog.internal/internal/manifest/blacklist-count",{method:"POST"})) : Promise.resolve(new Response(null,{status:503}));
+  },
   blockTokCatalogManifest: query => {
     const pilot = bindings.BLOCKTOK_CATALOG_PILOT;
     if (!pilot) return Promise.resolve(Response.json({error:"manifest_unavailable"},{status:503}));
@@ -184,6 +189,9 @@ export default {
   },
   async fetch(request: Request, bindings: SiteEnv, ctx: ExecutionContext): Promise<Response> {
     const path = new URL(request.url).pathname;
+    if(path==="/blocktok/blacklist-count.json") {
+      return serveBlacklistCount(request, () => bindings.BLOCKTOK_CATALOG_PILOT?.fetch("https://catalog.internal/internal/manifest/blacklist-count") ?? Promise.resolve(new Response(null,{status:503})));
+    }
     if(path==="/api/github/webhook"){
       return deliver(request,async (body,signature,event)=>{
         const service=bindings.GITHUB_MANAGEMENT.getByName("github-v1") as unknown as GitHubManagement;
