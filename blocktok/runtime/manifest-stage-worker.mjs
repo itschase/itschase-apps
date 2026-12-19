@@ -1,6 +1,7 @@
 // Private catalog service, used by the synthetic or owner-preview Worker.
 import { DurableObject } from "cloudflare:workers";
 import {manifestInbox} from "./manifest-inbox.mjs";
+import {BLACKLIST_COUNT_KEY,updateBlacklistCount} from "./blacklist-count.mjs";
 import {manifestCatalog} from "./manifest-catalog.mjs";
 import {receiveManifestPart} from "./manifest-intake.mjs";
 import {runManifestStage} from "./manifest-stage-runner.mjs";
@@ -42,6 +43,13 @@ const hostedPolicy=(v,t,src,r)=>v===1 && ["shop","series"].includes(t) &&
 const runStub=env=>env.MANIFEST_STAGE_RUNNER.getByName("catalog");
 export class ManifestStageRunner extends DurableObject {
   busy=false;
+  async blacklistCount(){return (await this.ctx.storage.get(BLACKLIST_COUNT_KEY))??null;}
+  async refreshBlacklistCount(){
+    if(this.busy)return {busy:true};
+    this.busy=true;
+    try{return await updateBlacklistCount(this.ctx.storage,this.env.MANIFEST_DB);}
+    finally{this.busy=false;}
+  }
   async status(){
     const entries=await this.ctx.storage.get(["active","lastRun","dailyDue","lastManual"]);
     const active=entries.get("active");
@@ -110,6 +118,8 @@ export class ManifestStageRunner extends DurableObject {
         duplicates:Number.isSafeInteger(stats?.receivedRecords)
           ?stats.receivedRecords-stats.candidates-stats.conflicts-stats.invalid+stats.alreadyKnown:result.complete===0?0:null,
         moved:stats?.moved??(result.complete===0?0:null),conflictingHandles:stats?.conflicts??0};
+      // Publish only a committed catalog total, never raw intake or usernames.
+      if(hosted(this.env))await updateBlacklistCount(this.ctx.storage,this.env.MANIFEST_DB);
       await this.ctx.storage.put("lastRun",last);
       await this.ctx.storage.delete("active");
       if(await this.ctx.storage.get("dailyDue")) await this.ctx.storage.setAlarm(Date.now()+1000);
@@ -117,7 +127,10 @@ export class ManifestStageRunner extends DurableObject {
       // not delete it here: a concurrent cron delivery can have just armed it.
       return {status:"complete",runId,...result};
     } catch(error){
-      if(run) await this.ctx.storage.put("active",{...run,errorAt:Date.now()});
+      if(run){
+        await this.ctx.storage.put("active",{...run,errorAt:Date.now()});
+        await this.ctx.storage.setAlarm(Date.now()+60_000);
+      }
       throw error;
     } finally {this.busy=false;}
   }
@@ -133,6 +146,14 @@ export default {
       if(path==="/internal/manifest/status"&&request.method==="GET")
         return json({state:publicCatalog(env)?"public_release":activePilot(env)?"owner_pilot":"disabled",acceptingUploads:publicCatalog(env)||activePilot(env),method:"POST",path:"/api/blocktok/v1/manifest/parts"});
       // No public hostname or routes. Apps calls this after admin authentication.
+      if(path==="/internal/manifest/blacklist-count"&&request.method==="GET"){
+        const count=await runStub(env).blacklistCount();
+        return Number.isSafeInteger(count)&&count>=0?json({count}):json({error:"not_ready"},503);
+      }
+      if(path==="/internal/manifest/blacklist-count"&&request.method==="POST"){
+        try {const result=await runStub(env).refreshBlacklistCount();return json(result,result.busy?409:200);}
+        catch{return json({error:"manifest_unavailable"},503);}
+      }
       if(path==="/internal/manifest/catalog"&&request.method==="GET")
         return manifestCatalog(request,env.MANIFEST_DB);
       if(path==="/internal/manifest/inbox"&&request.method==="GET")
