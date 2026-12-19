@@ -125,6 +125,24 @@ export class DiagnosticWindows {
     await this.reschedule();
     return this.snapshot();
   });}
+  flushAll(){return this.within(async()=>{
+    const now=this.now();
+    const groups=[...(await this.storage.list({prefix:"window:"})).values()];
+    const ready=groups.filter(g=>!g.issue&&!g.sealed&&!g.attemptedAt&&(g.persistent||g.expiresAt>now));
+    // Persist the request before returning. The alarm drains bounded batches
+    // using the existing GitHub write budget, reconciliation, and retry rules.
+    if(ready.length){
+      const next=await this.storage.getAlarm();
+      if(next===null||next>now+1000)await this.storage.setAlarm(now+1000);
+      for(let i=0;i<ready.length;i+=64){
+        await this.storage.put(Object.fromEntries(ready.slice(i,i+64).map(g=>[
+          groupKey(g.id),{...g,sealed:true,retryAt:Math.min(now,g.retryAt)}
+        ])));
+      }
+    }
+    await this.reschedule();
+    return {...await this.snapshot(),expeditedWindows:ready.length};
+  });}
   alarm(){return this.within(async()=>{
     const now=this.now(), groups=[...(await this.storage.list({prefix:"window:"})).values()];
     const expired=new Set();

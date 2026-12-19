@@ -141,9 +141,9 @@ const app = createApp({
   },
   blockTokDiagnosticWindow: async (action, id) => {
     if (bindings.BLOCKTOK_DIAGNOSTIC_WINDOWS!=="1" || !bindings.BLOCKTOK_REPORT_PUBLISHER) return undefined;
-    const windows=(bindings.BLOCKTOK_REPORT_PUBLISHER as {getByName(name:string):{windowStatus():Promise<unknown>;flushWindow():Promise<unknown>;downloadWindow(id:string):Promise<Response>}}).getByName("diagnostic-windows-v1");
+    const windows=(bindings.BLOCKTOK_REPORT_PUBLISHER as {getByName(name:string):{windowStatus():Promise<unknown>;flushAllWindows():Promise<unknown>;downloadWindow(id:string):Promise<Response>}}).getByName("diagnostic-windows-v1");
     if(action==="download")return windows.downloadWindow(id!);
-    return Response.json(await (action==="post"?windows.flushWindow():windows.windowStatus()),{headers:{"Cache-Control":"private, no-store"}});
+    return Response.json(await (action==="post"?windows.flushAllWindows():windows.windowStatus()),{headers:{"Cache-Control":"private, no-store"}});
   },
   managedBlockTok: {
     catalog: () => catalogStatus(bindings),

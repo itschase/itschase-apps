@@ -35,6 +35,46 @@ function fixture(t){
   return {open,advance:ms=>now+=ms,now:()=>now,batch,posts,db,logs,retention,lose:value=>lose=value??true,deny:value=>denied=value,drop:value=>drop=value,failMetadata:()=>failMetadata=true,failPin:()=>failPin=true};
 }
 
+test("publish all expedites every pending window across bounded alarm batches",async t=>{
+  const f=fixture(t),queue=f.open();
+  for(let i=0;i<8;i++)await queue.publish(f.batch("queued-"+i,1,{events:[i]}));
+  const res=await queue.flushAll();
+  assert.equal(res.expeditedWindows,8);
+  assert.equal(res.pendingWindows,8);
+  assert.equal(f.posts.length,0,"the admin request must not wait for GitHub");
+  assert.equal((await queue.flushAll()).expeditedWindows,0);
+  f.advance(1000);
+  await f.open().alarm();
+  f.advance(1000);
+  await f.open().alarm();
+  assert.equal(f.posts.length,6);
+  f.advance(1000);
+  await f.open().alarm();
+  assert.equal(f.posts.length,6,"the existing write budget still applies");
+  f.advance(60_000);
+  await f.open().alarm();
+  assert.equal(f.posts.length,8);
+  assert.equal((await queue.status()).pendingWindows,0);
+});
+
+test("publish all leaves existing retry backoff and later arrivals alone",async t=>{
+  const f=fixture(t),queue=f.open();
+  await queue.publish(f.batch("retry",1,{events:[]}));
+  f.deny(true);
+  await queue.flush();
+  f.deny(false);
+  const before=(await queue.status()).nextAt;
+  await queue.publish(f.batch("pending",1,{events:[]}));
+  assert.equal((await queue.flushAll()).expeditedWindows,1);
+  await queue.publish(f.batch("new",1,{events:[]}));
+  f.advance(1000);
+  await queue.alarm();
+  assert.equal(f.posts.length,1);
+  const status=await queue.status();
+  assert.equal(status.pendingWindows,2);
+  assert.equal(status.nextAt,before);
+});
+
 test("same session collects in a fixed window and publishes one owner-only file link",async t=>{
   const f=fixture(t),queue=f.open();
   const first=f.batch("a",1,{events:["private-first"]}), second=f.batch("a",2,{events:["private-second"]});
