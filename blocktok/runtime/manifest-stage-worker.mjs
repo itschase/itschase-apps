@@ -47,8 +47,11 @@ export class ManifestStageRunner extends DurableObject {
   async refreshBlacklistCount(){
     if(this.busy)return {busy:true};
     this.busy=true;
-    try{return await updateBlacklistCount(this.ctx.storage,this.env.MANIFEST_DB);}
-    finally{this.busy=false;}
+    try{
+      const result=await updateBlacklistCount(this.ctx.storage,this.env.MANIFEST_DB);
+      await this.ctx.storage.delete("blacklistCountDue");
+      return result;
+    } finally{this.busy=false;}
   }
   async status(){
     const entries=await this.ctx.storage.get(["active","lastRun","dailyDue","lastManual"]);
@@ -119,7 +122,16 @@ export class ManifestStageRunner extends DurableObject {
           ?stats.receivedRecords-stats.candidates-stats.conflicts-stats.invalid+stats.alreadyKnown:result.complete===0?0:null,
         moved:stats?.moved??(result.complete===0?0:null),conflictingHandles:stats?.conflicts??0};
       // Publish only a committed catalog total, never raw intake or usernames.
-      if(hosted(this.env))await updateBlacklistCount(this.ctx.storage,this.env.MANIFEST_DB);
+      if(hosted(this.env)){
+        try {
+          await updateBlacklistCount(this.ctx.storage,this.env.MANIFEST_DB);
+          await this.ctx.storage.delete("blacklistCountDue");
+        } catch {
+          await this.ctx.storage.put("blacklistCountDue",true);
+          // A stale public badge must not hold the committed catalog run open.
+          await this.ctx.storage.setAlarm(Date.now()+300_000);
+        }
+      }
       await this.ctx.storage.put("lastRun",last);
       await this.ctx.storage.delete("active");
       if(await this.ctx.storage.get("dailyDue")) await this.ctx.storage.setAlarm(Date.now()+1000);
@@ -137,6 +149,11 @@ export class ManifestStageRunner extends DurableObject {
   async alarm(){
     if (this.busy) {await this.ctx.storage.setAlarm(Date.now()+2_000);return;}
     await this.run(Date.now(),true);
+    const entries=await this.ctx.storage.get(["active","dailyDue","blacklistCountDue"]);
+    if(entries.has("active")||entries.has("dailyDue")||!entries.has("blacklistCountDue"))return;
+    try{const result=await this.refreshBlacklistCount();if(!result.busy)return;}catch{}
+    const next=Date.now()+300_000, existing=await this.ctx.storage.getAlarm();
+    if(existing===null||existing>next)await this.ctx.storage.setAlarm(next);
   }
 }
 export default {
