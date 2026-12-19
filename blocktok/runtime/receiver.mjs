@@ -596,10 +596,11 @@ async function publishV3(request, env, ctx) {
   if (!env.BLOCKTOK_REPORT_PUBLISHER || !env.GITHUB_ISSUE_CREATE_TOKEN)
     return json({ error: "filing_unavailable" }, 503);
   const marker = await ticketMarker([session ? "session" : "manual", report.blocktok, id].join(":"));
-  return await env.BLOCKTOK_REPORT_PUBLISHER.getByName(marker).publish({
-    api: ISSUE_API, marker, sequence: Number(ordinal), digest: await ticketMarker(body), rows: report.events.length,
-    parts: diagnosticLogParts(report), version: report.blocktok, session
-  });
+  const target=env.BLOCKTOK_REPORT_PUBLISHER.getByName(marker);
+  const input={api:ISSUE_API,marker,sequence:Number(ordinal),digest:await ticketMarker(body),rows:report.events.length,
+    parts:diagnosticLogParts(report),version:report.blocktok,session};
+  if(env.BLOCKTOK_DIAGNOSTIC_WINDOWS==="1")return await target.queuedPublish({...input,report});
+  return await target.publish(input);
 }
 
 async function receive(request, env, ctx) {

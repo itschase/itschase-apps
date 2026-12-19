@@ -50,6 +50,7 @@ interface SiteEnv extends Credentials {
   REPORTS?: unknown;
   REPORT_LIMIT?: unknown;
   BLOCKTOK_REPORT_PUBLISHER?: unknown;
+  BLOCKTOK_DIAGNOSTIC_WINDOWS?: string;
   GITHUB_ISSUE_CREATE_TOKEN?: string;
   REVIEW_KEY?: string;
   PRIVATE_TICKET_KEY?: string;
@@ -137,6 +138,12 @@ const app = createApp({
     const pilot = bindings.BLOCKTOK_CATALOG_PILOT;
     if (!pilot) return Promise.resolve(Response.json({error:"manifest_unavailable"},{status:503}));
     return pilot.fetch("https://catalog.internal/internal/manifest/catalog" + query);
+  },
+  blockTokDiagnosticWindow: async (action, id) => {
+    if (bindings.BLOCKTOK_DIAGNOSTIC_WINDOWS!=="1" || !bindings.BLOCKTOK_REPORT_PUBLISHER) return undefined;
+    const windows=(bindings.BLOCKTOK_REPORT_PUBLISHER as {getByName(name:string):{windowStatus():Promise<unknown>;flushWindow():Promise<unknown>;downloadWindow(id:string):Promise<Response>}}).getByName("diagnostic-windows-v1");
+    if(action==="download")return windows.downloadWindow(id!);
+    return Response.json(await (action==="post"?windows.flushWindow():windows.windowStatus()),{headers:{"Cache-Control":"private, no-store"}});
   },
   managedBlockTok: {
     catalog: () => catalogStatus(bindings),

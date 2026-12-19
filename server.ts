@@ -58,6 +58,7 @@ export interface AppDependencies {
   blockTokCatalogManifest?: (query: string) => Promise<Response>;
   blockTokCatalogInbox?: (query: string) => Promise<Response>;
   blockTokCatalogProcessing?: (start: boolean) => Promise<Response>;
+  blockTokDiagnosticWindow?: (action: "status"|"post"|"download", id?: string) => Promise<Response|undefined>;
   managedBlockTok?: {
     catalog?: () => Promise<CatalogIntakeStatus>;
     get: () => Promise<PolicyState>;
@@ -668,6 +669,20 @@ export function createApp(deps: AppDependencies = {}) {
       res.status("error" in result?400:200).json(result);
     }catch{res.status(503).json({error:"Notifier storage unavailable"})}
   });
+
+  const diagnosticWindow = async (req: ExpressRequest, res: ExpressResponse) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    if(!await requireAdmin(req,res))return;
+    const action=req.params.id?"download":req.method==="POST"?"post":"status";
+    if(action==="post"&&!requireOriginCsrf(req,res))return;
+    try{
+      const result=await deps.blockTokDiagnosticWindow?.(action,String(req.params.id??""));
+      if(result)await sendWebResponse(result,res);else res.status(503).json({error:"diagnostic_queue_unavailable"});
+    }catch{if(!res.headersSent)res.status(503).json({error:"diagnostic_queue_unavailable"});else res.destroy();}
+  };
+  app.get("/api/admin/blocktok/diagnostic-log/:id",diagnosticWindow);
+  app.get("/api/admin/blocktok/diagnostic-window",diagnosticWindow);
+  app.post("/api/admin/blocktok/diagnostic-window",diagnosticWindow);
 
   const catalogProcessing = async (req: ExpressRequest, res: ExpressResponse) => {
     res.setHeader("Cache-Control", "no-store");

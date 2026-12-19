@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { VersionChecks } from "./VersionChecks";
 import { CatalogManifest } from "./CatalogManifest";
 import { CatalogInbox } from "./CatalogInbox";
+import { DiagnosticWindows } from "./DiagnosticWindows";
 import { CatalogProcessing } from "./CatalogProcessing";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
@@ -383,6 +384,7 @@ export function BlockTokConsole() {
           </section>
           <CatalogProcessing />
           <CatalogInbox />
+          <DiagnosticWindows />
           {/* Diagnostic delivery & parity status */}
       <section className="space-y-4">
         <h2 className="text-sm font-semibold text-foreground">Diagnostics receiver status</h2>

@@ -92,9 +92,11 @@ test("Discord OAuth enforces ADMIN_DISCORD_USER_ID, single-use state, cookie att
 
   let catalogCalls = 0;
   let manifestCalls = 0;
+  const diagnosticCalls:string[]=[];
   const processingCalls:boolean[]=[];
   const rawCatalog = '{ "records": [] }';
   const srv = await startTestServer({ store: createCmsStore(), bridge: createWorkerBridge(""),
+    blockTokDiagnosticWindow: async (action,id)=>{diagnosticCalls.push(action);return action==="download"?new Response(String(id),{headers:{"Content-Disposition":"attachment"}}):Response.json({pendingReports:0});},
     blockTokCatalogProcessing: async start=>{processingCalls.push(start);return Response.json({status:start?"queued":"idle"},{status:start?202:200});},
     blockTokCatalogManifest: async (query) => {
       manifestCalls++; assert.equal(query,"?month=2026-12&type=shop");
@@ -119,6 +121,12 @@ test("Discord OAuth enforces ADMIN_DISCORD_USER_ID, single-use state, cookie att
   assert.equal((await fetch(processingRoute)).status,401);
   assert.equal((await fetch(processingRoute,{method:"POST",headers:{Origin:srv.baseUrl}})).status,401);
   assert.deepEqual(processingCalls,[]);
+
+  const diagnosticRoute=srv.baseUrl+"/api/admin/blocktok/diagnostic-window";
+  const diagnosticLog=srv.baseUrl+"/api/admin/blocktok/diagnostic-log/fixture";
+  assert.equal((await fetch(diagnosticLog)).status,401);
+  assert.equal((await fetch(diagnosticRoute,{method:"POST",headers:{Origin:srv.baseUrl}})).status,401);
+  assert.deepEqual(diagnosticCalls,[]);
 
   // Unauthenticated admin access is denied
   assert.equal((await fetch(`${srv.baseUrl}/api/admin/pages`)).status, 401);
@@ -182,6 +190,15 @@ test("Discord OAuth enforces ADMIN_DISCORD_USER_ID, single-use state, cookie att
   assert.deepEqual(processingCalls,[false]);
   assert.equal((await fetch(processingRoute,{method:"POST",headers:{Cookie:sessionCookie,Origin:srv.baseUrl}})).status,202);
   assert.deepEqual(processingCalls,[false,true]);
+
+  const logResponse=await fetch(diagnosticLog,{headers:{Cookie:sessionCookie}});
+  assert.equal(logResponse.status,200);
+  assert.equal(logResponse.headers.get("content-disposition"),"attachment");
+  assert.equal(await logResponse.text(),"fixture");
+  assert.equal((await fetch(diagnosticRoute,{headers:{Cookie:sessionCookie}})).status,200);
+  assert.equal((await fetch(diagnosticRoute,{method:"POST",headers:{Cookie:sessionCookie,Origin:"https://example.invalid"}})).status,403);
+  assert.equal((await fetch(diagnosticRoute,{method:"POST",headers:{Cookie:sessionCookie,Origin:srv.baseUrl}})).status,200);
+  assert.deepEqual(diagnosticCalls,["download","status","post"]);
 
   // Missing or cross-origin mutations blocked by CSRF Origin check
   const noOriginPost = await fetch(`${srv.baseUrl}/api/admin/pages`, {

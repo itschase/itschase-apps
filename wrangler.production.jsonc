@@ -53,7 +53,8 @@
     }
   ],
   "vars": {
-    "APP_URL": "https://apps.itschase.workers.dev"
+    "APP_URL": "https://apps.itschase.workers.dev",
+    "BLOCKTOK_DIAGNOSTIC_WINDOWS": "1"
   },
   "exports": {
     "GitHubManagement":{"type":"durable-object","storage":"sqlite"},
