@@ -19,10 +19,11 @@ function fixture(t){
   const env={REPORTS,GITHUB_ISSUE_CREATE_TOKEN:"test-token",REPORT_LIMIT:{limit:async()=>({success:true})}};
   const open=()=>new DiagnosticWindows(storage,env,()=>now);
   const received=[];
-  let lose=false,denied=false;
+  let lose=false,denied=false,drop=false;
   t.mock.method(globalThis,"fetch",async (url,opts)=>{
     if(opts.method==="GET")return Response.json(received.filter(p=>url.startsWith(p.url)).map(p=>p.data));
     if(denied)return Response.json({}, {status:429});
+    if(drop)throw Error("request not delivered");
     const data=JSON.parse(opts.body);
     posts.push({url,data});
     const reply={body:data.body,...(url.endsWith("/comments")?{id:123}:{number:100+posts.length})};
@@ -31,7 +32,7 @@ function fixture(t){
     return Response.json(reply,{status:201});
   });
   const batch=(marker,sequence,report,prior)=>({marker,sequence,digest:marker+":"+sequence,rows:1,report,prior});
-  return {open,advance:ms=>now+=ms,now:()=>now,batch,posts,db,logs,retention,lose:value=>lose=value??true,deny:value=>denied=value,failMetadata:()=>failMetadata=true,failPin:()=>failPin=true};
+  return {open,advance:ms=>now+=ms,now:()=>now,batch,posts,db,logs,retention,lose:value=>lose=value??true,deny:value=>denied=value,drop:value=>drop=value,failMetadata:()=>failMetadata=true,failPin:()=>failPin=true};
 }
 
 test("same session collects in a fixed window and publishes one owner-only file link",async t=>{
@@ -189,4 +190,24 @@ test("manual flush rescues an interrupted indexed log before publishing the summ
   const id=f.posts[0].data.body.match(/diagnostic-log\/([a-f0-9-]+)/)[1];
   assert.match(await (await f.open().log(id)).text(),/safe-recovery/);
   assert.equal((await f.open().publish(batch)).status,202);
+});
+
+test("after the grace period a complete negative lookup permits one recovery",async t=>{
+  const f=fixture(t), queue=f.open();
+  await queue.publish(f.batch("recovery",1,{events:["private"]}));
+  f.advance(30*60_000);
+  f.drop(true);
+  await queue.alarm();
+  assert.equal(f.posts.length,0);
+  f.advance(60_000);
+  f.drop(false);
+  await queue.alarm();
+  assert.equal(f.posts.length,0,"do not replay during the grace period");
+  f.advance(300_000);
+  await queue.alarm();
+  assert.equal(f.posts.length,0,"reconciliation records a retry, not another write yet");
+  f.advance(1000);
+  await queue.alarm();
+  assert.equal(f.posts.length,1);
+  assert.equal((await queue.status()).pendingWindows,0);
 });
