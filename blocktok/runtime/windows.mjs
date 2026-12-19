@@ -1,13 +1,14 @@
-import { publicDiagnosticTranscript } from "./receiver.mjs";
+import { publicDiagnosticTranscript, validatedDiagnosticVersion } from "./receiver.mjs";
 
 const WINDOW=30*60_000, WEEK=7*86400_000, RETENTION=7*86400;
-const GITHUB_BODY_BYTES=49_000, MAX_PUBLIC_BATCHES=100;
+const GITHUB_BODY_BYTES=49_000, MAX_PUBLIC_BATCHES=100, MAX_TITLE_RECOVERY_BATCHES=12;
 const size=value=>new TextEncoder().encode(value).length;
 async function publicPayloadDigest(report){
   const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(report)));
   return Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,"0")).join("");
 }
 const ISSUE_API="https://api.github.com/repos/itschase/BlockTok/issues";
+const versionLabel=value=>typeof value==="string"&&/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(value)?value:null;
 const noStore={"Cache-Control":"private, no-store"};
 const answer=(body,status=200,headers={})=>Response.json(body,{status,headers:{...noStore,...headers}});
 const retry=()=>answer({error:"publication_pending"},503,{"Retry-After":"60"});
@@ -34,7 +35,7 @@ export class DiagnosticWindows {
     if(Number.isFinite(next))await this.storage.setAlarm(Math.max(next,this.now()+1000));
   }
   publish(batch){return this.within(()=>this.accept(batch));}
-  async accept({marker,sequence,digest,rows,report,prior,storedAck=false,publicMode=null}){
+  async accept({marker,sequence,digest,rows,report,prior,storedAck=false,publicMode=null,version=null}){
     const now=this.now(), k=memberKey(marker), proofKey=storedKey(marker,sequence);
     const member=await this.storage.get(k)??{receipt:prior,pending:{},expiresAt:now+WEEK};
     if(sequence===member.receipt?.sequence)
@@ -65,16 +66,18 @@ export class DiagnosticWindows {
     const head=Math.max(member.acceptedThrough??0,member.receipt?.sequence??0,...Object.keys(member.pending).map(Number));
     if(sequence!==head+1)return answer({error:"batch_out_of_order"},409);
     const publicSubmission=!storedAck&&report?.blocktok==="1.3.5"&&["session","manual"].includes(publicMode)?publicMode:null;
+    const acceptedVersion=version===report?.blocktok?versionLabel(version):null;
     let group=member.open?await this.storage.get(groupKey(member.open)):null;
     const closed=group&&(group.issue||group.sealed||now>=group.dueAt);
     if(closed&&!group.issue&&!storedAck){await this.reschedule();return retry();}
     if(!group||closed){
       group={id:crypto.randomUUID(),targetIssue:group?.issue??member.issue??member.receipt?.issue??null,
         ...(group&&!group.issue?{after:group.id}:{}),
-        member:k,dueAt:now+WINDOW,retryAt:now+WINDOW,expiresAt:now+WEEK,logs:0,rows:0,firstAt:now,publicMode:publicSubmission,firstSequence:sequence};
+        member:k,dueAt:now+WINDOW,retryAt:now+WINDOW,expiresAt:now+WEEK,logs:0,rows:0,firstAt:now,publicMode:publicSubmission,firstSequence:sequence,version:acceptedVersion};
     }
     const reportKey=logPrefix(group.id)+marker+":"+String(sequence).padStart(6,"0");
     if(group.publicMode!==publicSubmission)group.publicMode=null;
+    if(Object.hasOwn(group,"version")&&group.version!==acceptedVersion)group.version=null;
     const value=JSON.stringify({receivedAt:asTime(now),report,publication:publicSubmission});
     // Stage with TTL so no orphaned raw object survives a failed metadata commit.
     await this.env.REPORTS.put(storedAck?stageKey(reportKey):reportKey,value,{expirationTtl:RETENTION});
@@ -185,6 +188,35 @@ export class DiagnosticWindows {
       return header+transcripts.join("\n\n")+tail;
     }catch{return null;}
   }
+  async windowVersion(group){
+    if(Object.hasOwn(group,"version"))return versionLabel(group.version);
+    // Older pending windows did not record a version. Require a complete, same-session
+    // set of independently validated reports. Never infer a title from a partial list.
+    if(!Number.isSafeInteger(group.logs)||group.logs<1||group.logs>MAX_TITLE_RECOVERY_BATCHES)return null;
+    const prefix=logPrefix(group.id);
+    try{
+      const page=await this.env.REPORTS.list({prefix,limit:MAX_TITLE_RECOVERY_BATCHES+1});
+      if(page?.list_complete!==true||!Array.isArray(page.keys)||page.keys.length!==group.logs)return null;
+      let version=null, member=null, last=null, rows=0;
+      const names=page.keys.map(entry=>entry.name).sort();
+      for(const key of names){
+        if(typeof key!=="string"||!key.startsWith(prefix))return null;
+        const match=/^([a-f0-9]{64}):(\d{6})$/.exec(key.slice(prefix.length));
+        if(!match)return null;
+        const sequence=Number(match[2]);
+        if(member!==null&&member!==match[1]||group.member&&group.member!==memberKey(match[1])||
+            sequence<1||(last!==null&&sequence!==last+1))return null;
+        member=match[1];last=sequence;
+        const raw=await this.env.REPORTS.get(key);
+        if(typeof raw!=="string")return null;
+        const {report}=JSON.parse(raw);
+        const verified=validatedDiagnosticVersion(report);
+        if(!verified||version&&verified!==version)return null;
+        version=verified;rows+=report.events.length;
+      }
+      return rows===group.rows?version:null;
+    }catch{return null;}
+  }
   async file(group){
     const now=this.now(), key=groupKey(group.id);
     const member=group.member?await this.storage.get(group.member):null;
@@ -265,9 +297,10 @@ export class DiagnosticWindows {
         const limitKey="github-write-budget", budget=await this.storage.get(limitKey);
         if(budget?.until>now && budget.count>=6)return defer("publication_budget");
         await this.storage.put(limitKey,budget?.until>now?{...budget,count:budget.count+1}:{until:now+60_000,count:1});
+        const version=group.targetIssue?null:await this.windowVersion(group);
         group.attemptedAt=now;
         await save();
-        const rsp=await call(target,group.targetIssue?{body}:{title:"BlockTok diagnostic intake ("+group.id.slice(0,8)+")",body,labels:["bug"]});
+        const rsp=await call(target,group.targetIssue?{body}:{title:"BlockTok"+(version?" "+version:"")+" diagnostic session ("+group.id.slice(0,8)+")",body,labels:["bug"]});
         if(rsp.status!==201){
           if([400,401,403,404,410,422,429].includes(rsp.status))delete group.attemptedAt;
           const wait=Number(rsp.headers.get("Retry-After"));

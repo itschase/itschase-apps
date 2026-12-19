@@ -282,3 +282,37 @@ test("missing KV keys and changed public values fail closed to a private link",a
   assert.match(f.posts[1].data.body,/Apps admin sign-in required/);
   assert.doesNotMatch(f.posts[1].data.body,/555 ms/);
 });
+
+test("new titles include the validated BlockTok version without exposing private logs",async t=>{
+  const f=fixture(t),payload=publicReport("1.4.0");
+  const batch={...publicBatch(f,1,payload,{storedAck:true}),version:"1.4.0"};
+  await f.open().publish(batch);
+  await f.open().flush();
+  assert.match(f.posts[0].data.title,/^BlockTok 1\.4\.0 diagnostic session \([a-f0-9]{8}\)$/);
+  assert.match(f.posts[0].data.body,/Apps admin sign-in required/);
+  assert.doesNotMatch(f.posts[0].data.body,/125 ms/);
+});
+
+test("legacy title version recovery requires a complete same-version validated window",async t=>{
+  const f=fixture(t);
+  const stripVersion=()=>{
+    const [key,group]=[...f.db].filter(([key,g])=>key.startsWith("window:")&&!g.issue).at(-1);
+    delete group.version;f.db.set(key,group);
+  };
+  await f.open().publish(publicBatch(f,1,publicReport(),{publicMode:null}));
+  stripVersion();
+  await f.open().flush();
+  assert.match(f.posts[0].data.title,/^BlockTok 1\.3\.5 diagnostic session \(/);
+  const other={...publicBatch(f,1,publicReport("1.4.0"),{publicMode:null}),marker:"b".repeat(64)};
+  await f.open().publish(other);
+  await f.open().publish({...other,sequence:2,report:publicReport(),digest:"other:2"});
+  stripVersion();
+  await f.open().flush();
+  assert.match(f.posts[1].data.title,/^BlockTok diagnostic session \(/);
+  const missing={...other,marker:"c".repeat(64)};
+  await f.open().publish(missing);
+  stripVersion();
+  f.logs.delete([...f.logs.keys()].at(-1));
+  await f.open().flush();
+  assert.match(f.posts[2].data.title,/^BlockTok diagnostic session \(/);
+});

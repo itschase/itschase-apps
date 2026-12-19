@@ -639,6 +639,9 @@ async function ticketMarker(id) {
 }
 // Plain-text projection of the same validated fields used by diagnosticLogParts.
 // Revalidate stored bytes before generating any GitHub-visible content.
+export function validatedDiagnosticVersion(report) {
+  return validReportV3(report,"manual")?report.blocktok:null;
+}
 export function publicDiagnosticTranscript(report, mode) {
   if(!["session","manual"].includes(mode)||report?.blocktok!=="1.3.5"||!validReportV3(report,mode))return null;
   const {schema,blocktok,tiktok,ios,counts,events}=report;
