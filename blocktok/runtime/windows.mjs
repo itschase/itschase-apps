@@ -180,10 +180,16 @@ export class DiagnosticWindows {
     // Persist the sealed window and its reconciliation timer before any external write.
     await postpone();
     await this.reschedule();
-    const call=(url,payload)=>fetch(url,{method:payload?"POST":"GET",redirect:"error",signal:AbortSignal.timeout(6000),
-      headers:{Accept:"application/vnd.github+json","Content-Type":"application/json","X-GitHub-Api-Version":"2026-03-10",
-        "User-Agent":"BlockTok-Diagnostic-Intake",Authorization:"Bearer "+this.env.GITHUB_ISSUE_CREATE_TOKEN},
-      ...(payload?{body:JSON.stringify(payload)}:{})});
+    const call=async(url,payload)=>{
+      const controller=new AbortController();
+      const timer=setTimeout(()=>controller.abort(),15_000);
+      try{
+        return await fetch(url,{method:payload?"POST":"GET",redirect:"error",signal:controller.signal,
+          headers:{Accept:"application/vnd.github+json","Content-Type":"application/json","X-GitHub-Api-Version":"2026-03-10",
+            "User-Agent":"BlockTok-Diagnostic-Intake",Authorization:"Bearer "+this.env.GITHUB_ISSUE_CREATE_TOKEN},
+          ...(payload?{body:JSON.stringify(payload)}:{})});
+      }finally{clearTimeout(timer);}
+    };
     const target=group.targetIssue?ISSUE_API+"/"+group.targetIssue+"/comments":ISSUE_API;
     const valid=row=>!!row?.body?.startsWith(marker)&&(group.targetIssue?Number.isSafeInteger(row?.id):!row.pull_request&&Number.isSafeInteger(row.number)&&row.number>0);
     if(!this.env.GITHUB_ISSUE_CREATE_TOKEN)return defer("github_credentials_unavailable",300);
@@ -221,7 +227,16 @@ export class DiagnosticWindows {
         member.issue=group.issue;member.expiresAt=Math.max(member.expiresAt,group.expiresAt);
         await this.storage.put({[key]:group,[group.member]:member});
       }else await save();
-    }catch{await defer(group.attemptedAt?"github_request_unconfirmed":"publication_preflight_failed");}
+    }catch(error){
+      const message=String(error?.message??"");
+      const cause=/not a function|undefined/i.test(message)?"runtime_api":
+        /request context|different request|I.O on behalf/i.test(message)?"request_context":
+        /redirect/i.test(message)?"redirect":
+        /timeout|abort/i.test(message)?"timeout":
+        /network|connection|fetch/i.test(message)?"network":
+        error instanceof TypeError?"type_error":"other_error";
+      await defer((group.attemptedAt?"github_request_unconfirmed_":"publication_preflight_failed_")+cause);
+    }
   }
   async log(id){
     const group=validGroup(id)?await this.storage.get(groupKey(id)):null;
