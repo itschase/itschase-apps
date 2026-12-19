@@ -81,3 +81,18 @@ test("isolates sessions, respects prior issue, and reconciles a lost GitHub resp
   assert.equal((await queue.status()).pendingWindows,1);
   assert.equal((await queue.log("invalid")).status,404);
 });
+
+test("a fresh window pins the prior issue before the client retrieves the prior receipt",async t=>{
+  const f=fixture(t),queue=f.open();
+  const a=f.batch("same-session",1,{events:["one"]}), b=f.batch("same-session",2,{events:["two"]});
+  await queue.publish(a);
+  await queue.flush();
+  assert.equal(f.posts.length,1);
+  // An arrival can happen after filing but before a retry retrieves the receipt.
+  assert.equal((await f.open().publish(b)).status,503);
+  await queue.flush();
+  assert.equal(f.posts.length,2);
+  assert.match(f.posts[1].url,/\/issues\/101\/comments$/);
+  assert.equal((await (await queue.publish(a)).json()).issue,101);
+  assert.equal((await (await queue.publish(b)).json()).issue,101);
+});

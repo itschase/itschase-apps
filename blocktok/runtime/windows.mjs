@@ -44,7 +44,7 @@ export class DiagnosticWindows {
     if(sequence!==head+1)return answer({error:"batch_out_of_order"},409);
     let group=member.open?await this.storage.get(groupKey(member.open)):null;
     if(group&&!group.issue&&(group.sealed||now>=group.dueAt)){await this.reschedule();return retry();}
-    if(!group||group.issue)group={id:crypto.randomUUID(),targetIssue:member.receipt?.issue??null,dueAt:now+WINDOW,retryAt:now+WINDOW,expiresAt:now+WEEK,logs:0,rows:0,firstAt:now};
+    if(!group||group.issue)group={id:crypto.randomUUID(),targetIssue:group?.issue??member.receipt?.issue??null,dueAt:now+WINDOW,retryAt:now+WINDOW,expiresAt:now+WEEK,logs:0,rows:0,firstAt:now};
     const reportKey=logPrefix(group.id)+marker+":"+String(sequence).padStart(6,"0");
     await this.env.REPORTS.put(reportKey,JSON.stringify({receivedAt:asTime(now),report}),{expirationTtl:RETENTION});
     member.pending[sequence]={group:group.id,digest};member.open=group.id;member.expiresAt=group.expiresAt;
