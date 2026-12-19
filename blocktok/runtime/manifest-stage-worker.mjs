@@ -43,7 +43,20 @@ const hostedPolicy=(v,t,src,r)=>v===1 && ["shop","series"].includes(t) &&
 const runStub=env=>env.MANIFEST_STAGE_RUNNER.getByName("catalog");
 export class ManifestStageRunner extends DurableObject {
   busy=false;
-  async blacklistCount(){return (await this.ctx.storage.get(BLACKLIST_COUNT_KEY))??null;}
+  async blacklistCount(){
+    const saved=await this.ctx.storage.get(BLACKLIST_COUNT_KEY);
+    if(saved!==undefined)return saved;
+    // First-use bootstrap only. Once saved, public reads never query D1.
+    if(this.busy)return null;
+    this.busy=true;
+    try{
+      const state=await this.ctx.storage.get([BLACKLIST_COUNT_KEY,"blacklistCountBootstrapAfter"]);
+      if(state.has(BLACKLIST_COUNT_KEY))return state.get(BLACKLIST_COUNT_KEY);
+      if((state.get("blacklistCountBootstrapAfter")??0)>Date.now())return null;
+      await this.ctx.storage.put("blacklistCountBootstrapAfter",Date.now()+60_000);
+      return (await updateBlacklistCount(this.ctx.storage,this.env.MANIFEST_DB)).count;
+    }catch{return null;}finally{this.busy=false;}
+  }
   async refreshBlacklistCount(){
     if(this.busy)return {busy:true};
     this.busy=true;
