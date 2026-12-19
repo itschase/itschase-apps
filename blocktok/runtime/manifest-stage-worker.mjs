@@ -5,7 +5,7 @@ import {BLACKLIST_COUNT_KEY,updateBlacklistCount} from "./blacklist-count.mjs";
 import {manifestCatalog} from "./manifest-catalog.mjs";
 import {receiveManifestPart} from "./manifest-intake.mjs";
 import {runManifestStage} from "./manifest-stage-runner.mjs";
-import {issueStageManifestPolicy,verifyStageManifestCapability} from "./manifest-stage-policy.mjs";
+import {issueStageManifestPolicy,stageManifestClient,verifyStageManifestCapability} from "./manifest-stage-policy.mjs";
 
 const json=(body,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
 const stagePolicy=(v,t,src,r)=>v===1 && ["shop","series"].includes(t) &&
@@ -201,7 +201,7 @@ export default {
         if(q.size!==2||q.getAll("version").length!==1||q.getAll("preview").length!==1)
           return json({error:"invalid_version"},400);
         if(scope==="public-release"){
-          if(q.get("version")!==env.MANIFEST_STAGE_CLIENT_VERSION||q.get("preview")!==env.MANIFEST_STAGE_CLIENT_PREVIEW)
+          if(!stageManifestClient(env,q.get("version"),q.get("preview")))
             return json({error:"unsupported_build"},403);
           const limited=await releaseThrottle(request,env,"policy");
           if(limited)return limited;

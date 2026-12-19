@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
-import {randomBytes,createHash} from "node:crypto";
-import {issueStageManifestPolicy} from "../runtime/manifest-stage-policy.mjs";
+import {randomBytes,createHash,createPublicKey,verify} from "node:crypto";
+import {issueStageManifestPolicy,verifyStageManifestCapability} from "../runtime/manifest-stage-policy.mjs";
 
 // Keep the exact HTTP handling, and use isolated fake rate-limit/R2 bindings.
 // DurableObject is not constructed by any public intake path in this test.
@@ -11,7 +11,8 @@ const source=readFileSync(path,"utf8").replace('import { DurableObject } from "c
   .replace(/from "(\.\/[^"]+)"/g,(_,relative)=>'from '+JSON.stringify(new URL(relative,path).href));
 const {default:worker}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
 const origin="https://apps.itschase.workers.dev";
-const policy=origin+"/api/blocktok/v1/policy?version=1.3.5&preview=286";
+const policyUrl=(version,preview)=>origin+"/api/blocktok/v1/policy?"+new URLSearchParams({version,preview});
+const policy=policyUrl("1.3.5","286");
 const parts=origin+"/api/blocktok/v1/manifest/parts";
 const sourceHeader={"X-BlockTok-Pilot-Source":"192.0.2.10"};
 const key=await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
@@ -20,24 +21,55 @@ const makeEnv=()=>({
   BLOCKTOK_MANIFEST_HOSTED_PILOT:"enabled",
   BLOCKTOK_MANIFEST_PUBLIC_RELEASE:"enabled",
   MANIFEST_STAGE_CLIENT_VERSION:"1.3.5",MANIFEST_STAGE_CLIENT_PREVIEW:"286",
+  MANIFEST_STAGE_ADDITIONAL_CLIENT_VERSION:"1.4.0",MANIFEST_STAGE_ADDITIONAL_CLIENT_PREVIEW:"287",
   MANIFEST_STAGE_SIGNING_JWK:jwk,MANIFEST_STAGE_CAPABILITY_KEY:randomBytes(32).toString("base64url"),
   MANIFEST_POLICY_RATE:{limit:async({key})=>{assert.equal(key,sourceHeader["X-BlockTok-Pilot-Source"]);return {success:true};}},
   MANIFEST_PARTS_RATE:{limit:async()=>({success:true})}
 });
-test("exact release outside the owner network gets a short-lived grant; unknown builds, missing address, and closed gate do not",async()=>{
+test("only exact supported builds get short-lived policies signed by the same key",async()=>{
   const env=makeEnv();
+  const publicKey=createPublicKey({key:await crypto.subtle.exportKey("jwk",key.publicKey),format:"jwk"});
   assert.equal((await worker.fetch(new Request(policy),env)).status,503);
-  assert.equal((await worker.fetch(new Request(policy.replace("286","0"),{headers:sourceHeader}),env)).status,403);
   assert.equal((await worker.fetch(new Request(policy,{headers:sourceHeader}),{...env,BLOCKTOK_MANIFEST_PUBLIC_RELEASE:"off"})).status,404);
-  const r=await worker.fetch(new Request(policy,{headers:sourceHeader}),env);
-  assert.equal(r.status,200);
-  assert.equal(r.headers.get("Cache-Control"),"no-store");
-  const w=(await r.json()).manifestPolicy;
-  const value=JSON.parse(Buffer.from(w.payload,"base64").toString());
-  assert.equal(value.preview,286);
-  assert.equal(value.enabled,true);
-  assert.equal(value.expiresAt-value.issuedAt,300);
-  assert.equal(value.receiver,parts);
+  for(const [version,preview] of [["1.3.5","287"],["1.4.0","286"],["1.4.0","288"],["1.4.1","287"],["1.4.0","0287"]]){
+    const denied=await worker.fetch(new Request(policyUrl(version,preview),{headers:sourceHeader}),env);
+    assert.equal(denied.status,403,version+":"+preview);
+  }
+  for(const [version,preview] of [["1.3.5","286"],["1.4.0","287"]]){
+    const r=await worker.fetch(new Request(policyUrl(version,preview),{headers:sourceHeader}),env);
+    assert.equal(r.status,200);
+    assert.equal(r.headers.get("Cache-Control"),"no-store");
+    const wrapper=await r.json();
+    const w=wrapper.manifestPolicy;
+    const raw=Buffer.from(w.payload,"base64");
+    const value=JSON.parse(raw.toString());
+    assert.equal(wrapper.version,version);
+    assert.equal(wrapper.preview,Number(preview));
+    assert.equal(value.version,version);
+    assert.equal(value.preview,Number(preview));
+    assert.equal(value.enabled,true);
+    assert.equal(value.expiresAt-value.issuedAt,300);
+    assert.equal(value.receiver,parts);
+    assert.ok(verify("sha256",Buffer.concat([Buffer.from("BlockTok manifest policy v1\n"),raw]),publicKey,Buffer.from(w.signature,"base64")));
+  }
+});
+test("valid pre-rollout capabilities survive addition of a new tuple without changing scope or expiry",async()=>{
+  const env=makeEnv();
+  const oldEnv={...env,MANIFEST_STAGE_ADDITIONAL_CLIENT_VERSION:undefined,MANIFEST_STAGE_ADDITIONAL_CLIENT_PREVIEW:undefined};
+  const old=await issueStageManifestPolicy(oldEnv,"1.3.5","286",1000,"public-release");
+  const fresh=await issueStageManifestPolicy(env,"1.4.0","287",1000,"public-release");
+  const request=wire=>{
+    const value=JSON.parse(Buffer.from(wire.manifestPolicy.payload,"base64").toString());
+    return new Request(parts,{headers:{Authorization:"Bearer "+value.capability}});
+  };
+  assert.equal(await verifyStageManifestCapability(request(old),env,1299,"public-release"),true);
+  assert.equal(await verifyStageManifestCapability(request(old),env,1300,"public-release"),false);
+  assert.equal(await verifyStageManifestCapability(request(old),env,1299,"owner-pilot"),false);
+  assert.equal(await verifyStageManifestCapability(request(fresh),env,1299,"public-release"),true);
+  assert.equal(await verifyStageManifestCapability(request(fresh),oldEnv,1299,"public-release"),false);
+  const broken={...env,MANIFEST_STAGE_ADDITIONAL_CLIENT_PREVIEW:"0287"};
+  assert.equal(await verifyStageManifestCapability(request(old),broken,1299,"public-release"),true);
+  assert.equal(await verifyStageManifestCapability(request(fresh),broken,1299,"public-release"),false);
 });
 test("throttles without writing R2 and rejects missing and previous-scope grants",async()=>{
   const env=makeEnv();
