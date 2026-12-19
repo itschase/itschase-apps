@@ -184,7 +184,7 @@ export class DiagnosticWindows {
       const controller=new AbortController();
       const timer=setTimeout(()=>controller.abort(),15_000);
       try{
-        return await fetch(url,{method:payload?"POST":"GET",redirect:"error",signal:controller.signal,
+        return await fetch(url,{method:payload?"POST":"GET",redirect:"manual",signal:controller.signal,
           headers:{Accept:"application/vnd.github+json","Content-Type":"application/json","X-GitHub-Api-Version":"2026-03-10",
             "User-Agent":"BlockTok-Diagnostic-Intake",Authorization:"Bearer "+this.env.GITHUB_ISSUE_CREATE_TOKEN},
           ...(payload?{body:JSON.stringify(payload)}:{})});
@@ -200,7 +200,17 @@ export class DiagnosticWindows {
         if(!recent.ok)return defer("github_reconcile_http_"+recent.status,300);
         const records=await recent.json();
         issue=Array.isArray(records)?records.find(valid):null;
-        if(!issue)return defer("github_publication_unconfirmed",300); // Never repeat an ambiguous issue POST.
+        if(!issue){
+          const editedMarker=Array.isArray(records)&&records.some(row=>row?.body?.includes(marker));
+          const complete=Array.isArray(records)&&records.length<100&&!/rel="next"/.test(recent.headers.get("Link")??"");
+          // Only recover once after an authoritative, complete negative search and
+          // a five-minute grace period. Ambiguous or edited matches never replay.
+          if(!editedMarker&&complete&&now-group.attemptedAt>=300_000&&!group.recoveryUsed){
+            group.recoveryUsed=true;delete group.attemptedAt;
+            return defer("github_retry_reconciled",1);
+          }
+          return defer("github_publication_unconfirmed",300);
+        }
       }else{
         // The queue is serialized and processes at most three windows per wake.
         // Enforce the write budget durably here; do not depend on a request-colo
