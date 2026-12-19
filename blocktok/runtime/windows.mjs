@@ -9,6 +9,7 @@ const accepted=(sequence,digest,rows)=>answer({accepted:true,sequence,digest,row
 const groupKey=id=>"window:"+id;
 const memberKey=id=>"member:"+id;
 const logPrefix=id=>"diag-group:"+id+":";
+const stageKey=key=>key.replace(/^diag-group:/,"diag-stage:");
 const asTime=date=>new Date(date).toISOString();
 
 export class DiagnosticWindows {
@@ -40,9 +41,7 @@ export class DiagnosticWindows {
         // Opting in on a replay of old TTL-based intake must preserve the raw log before promising storage.
         if(!saved?.persistent){
           const key=logPrefix(group.id)+marker+":"+String(sequence).padStart(6,"0");
-          await this.env.REPORTS.put(key,JSON.stringify({receivedAt:asTime(now),report}));
-          group.persistent=true;
-          await this.storage.put({[groupKey(group.id)]:group,[proofKey]:{group:group.id,digest,persistent:true}});
+          await this.pin(group,sequence,key,proofKey,digest,JSON.stringify({receivedAt:asTime(now),report}));
           await this.reschedule();
         }
         return accepted(sequence,digest,rows);
@@ -67,9 +66,12 @@ export class DiagnosticWindows {
     const reportKey=logPrefix(group.id)+marker+":"+String(sequence).padStart(6,"0");
     const value=JSON.stringify({receivedAt:asTime(now),report});
     // Stage with TTL so no orphaned raw object survives a failed metadata commit.
-    await this.env.REPORTS.put(reportKey,value,{expirationTtl:RETENTION});
+    await this.env.REPORTS.put(storedAck?stageKey(reportKey):reportKey,value,{expirationTtl:RETENTION});
     if(!storedAck)member.pending[sequence]={group:group.id,digest};
-    else group.persistent=true;
+    else {
+      group.persistent=true;
+      group.pins={...group.pins,[sequence]:{reportKey,proofKey,digest}};
+    }
     member.acceptedThrough=sequence;member.open=group.id;member.expiresAt=group.expiresAt;
     group.logs++;group.rows+=rows;
     const alarm=await this.storage.getAlarm();
@@ -78,9 +80,15 @@ export class DiagnosticWindows {
     await this.storage.put({[k]:member,[groupKey(group.id)]:group,[proofKey]:proof});
     if(!storedAck)return retry();
     // The client may now discard its local copy, so pin the indexed log until it is filed.
-    await this.env.REPORTS.put(reportKey,value);
-    await this.storage.put(proofKey,{...proof,persistent:true});
+    await this.pin(group,sequence,reportKey,proofKey,digest,value);
     return accepted(sequence,digest,rows);
+  }
+  async pin(group,sequence,reportKey,proofKey,digest,value){
+    // Staging and publication use different KV keys, avoiding per-key write-rate limits.
+    await this.env.REPORTS.put(reportKey,value);
+    if(group.pins)delete group.pins[sequence];
+    group.persistent=true;
+    await this.storage.put({[groupKey(group.id)]:group,[proofKey]:{group:group.id,digest,persistent:true}});
   }
   status(){return this.within(()=>this.snapshot());}
   async snapshot(){
@@ -137,6 +145,19 @@ export class DiagnosticWindows {
       }
       group.targetIssue=before?.issue??member?.issue??group.targetIssue;
     }else group.targetIssue=group.targetIssue??member?.issue??null;
+    // An interrupted request may have indexed a staged blob but never acknowledged it.
+    // Recover it before filing so a manual flush cannot post an incomplete log.
+    try{
+      for(const [sequence,pin] of Object.entries(group.pins??{}).slice(0,8)){
+        const raw=await this.env.REPORTS.get(stageKey(pin.reportKey));
+        if(raw!==null)await this.pin(group,sequence,pin.reportKey,pin.proofKey,pin.digest,raw);
+      }
+    }catch{/* Defer if the staging blob or KV is not currently readable. */}
+    if(Object.keys(group.pins??{}).length){
+      group.sealed=true;group.retryAt=now+60_000;
+      await this.storage.put(key,group);
+      return;
+    }
     const marker="<!-- blocktok-diagnostic-window:"+group.id+" -->";
     const host="https://apps.itschase.workers.dev";
     const body=marker+"\nBlockTok diagnostic intake window beginning "+asTime(group.firstAt)+".\n\n"+

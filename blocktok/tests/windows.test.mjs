@@ -107,14 +107,14 @@ test("stored acknowledgments are exact durable receipts, distinct from public pu
   const res=await f.open().publish(first);
   assert.equal(res.status,202);
   assert.deepEqual(await res.json(),{accepted:true,sequence:1,digest:first.digest,rows:1});
-  assert.deepEqual([...f.retention.values()],[null],"no expiry before the public post");
+  assert.deepEqual([...f.retention.values()],[7*86400,null],"final log pin uses its own key with no pre-post expiry");
   assert.equal((await f.open().publish({...second,sequence:3})).status,409);
   assert.equal((await f.open().publish({...first,digest:"other bytes"})).status,409);
   f.advance(29*60_000);
   assert.equal((await f.open().publish(second)).status,202);
   assert.equal((await f.open().publish(first)).status,202);
   assert.equal((await f.open().publish({...first,storedAck:false})).status,503);
-  assert.equal(f.logs.size,2);
+  assert.equal([...f.logs.keys()].filter(key=>key.startsWith("diag-group:")).length,2);
   assert.equal(f.posts.length,0);
   f.advance(60_000);
   await f.open().alarm();
@@ -150,7 +150,7 @@ test("accepted logs survive long GitHub outages and are deleted seven days after
   assert.equal((await f.open().publish(batch)).status,202);
   f.advance(8*86400_000);
   await f.open().alarm();
-  assert.equal(f.logs.size,1);
+  assert.equal([...f.logs.keys()].filter(key=>key.startsWith("diag-group:")).length,1);
   assert.equal((await f.open().status()).pendingReports,1);
   f.deny(false);
   f.advance(60_000);
@@ -160,7 +160,7 @@ test("accepted logs survive long GitHub outages and are deleted seven days after
   assert.ok((await f.open().log(id)).ok);
   f.advance(7*86400_000);
   await f.open().alarm();
-  assert.equal(f.logs.size,0);
+  assert.equal([...f.logs.keys()].filter(key=>key.startsWith("diag-group:")).length,0);
   assert.equal((await f.open().log(id)).status,404);
 });
 
@@ -177,4 +177,16 @@ test("metadata and retention faults never acknowledge an incomplete write",async
   assert.equal((await f.open().status()).pendingReports,1);
   const verified=[...f.retention.values()];
   assert.equal(verified.filter(n=>n===null).length,1,"only the indexed durable payload lost its TTL");
+});
+
+test("manual flush rescues an interrupted indexed log before publishing the summary",async t=>{
+  const f=fixture(t),batch={...f.batch("pin-recovery",1,{events:["safe-recovery"]}),storedAck:true};
+  f.failPin();
+  await assert.rejects(f.open().publish(batch),/log pin interrupted/);
+  assert.equal([...f.logs.keys()].filter(key=>key.startsWith("diag-group:")).length,0);
+  await f.open().flush();
+  assert.equal(f.posts.length,1);
+  const id=f.posts[0].data.body.match(/diagnostic-log\/([a-f0-9-]+)/)[1];
+  assert.match(await (await f.open().log(id)).text(),/safe-recovery/);
+  assert.equal((await f.open().publish(batch)).status,202);
 });

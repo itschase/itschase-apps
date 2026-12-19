@@ -239,7 +239,7 @@ export default {
             ? (tag: string, checkedPair: string) => state(bindings).registerVerifiedBlockTokTest(tag, checkedPair)
             : undefined
         }), ctx, policy.channels.preview);
-        if (policyQuery && pair === "1.3.5:286" && result.ok && bindings.BLOCKTOK_CATALOG_PILOT) {
+        if (policyQuery && (pair === "1.3.5:286" || pair === "1.4.0:287") && result.ok && bindings.BLOCKTOK_CATALOG_PILOT) {
           try {
             const grant = await pilotRequest(bindings,request);
             if (grant?.ok) {
