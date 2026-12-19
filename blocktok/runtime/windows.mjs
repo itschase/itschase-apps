@@ -154,13 +154,13 @@ export class DiagnosticWindows {
     for(const group of due.slice(0,3))await this.file(group);
     await this.reschedule();
   });}
-  async publicWindowBody(group, summary){
+  async publicWindowBody(group, marker){
     if(!["session","manual"].includes(group.publicMode)||!Number.isSafeInteger(group.logs)||group.logs<1||
         group.logs>MAX_PUBLIC_BATCHES||!Number.isSafeInteger(group.firstSequence)||group.firstSequence<1||
         !/^member:[a-f0-9]{64}$/.test(group.member??""))return null;
     const prefix=logPrefix(group.id), member=group.member.slice("member:".length), expected=[];
     for(let n=group.firstSequence;n<group.firstSequence+group.logs;n++)expected.push(prefix+member+":"+String(n).padStart(6,"0"));
-    const header=summary+"\n\nComplete redacted BlockTok 1.3.5 diagnostics:\n\n"+String.fromCharCode(96).repeat(3)+"text\n";
+    const header=marker+"\n\n"+String.fromCharCode(96).repeat(3)+"text\n";
     const tail="\n"+String.fromCharCode(96).repeat(3);
     let bytes=size(header)+size(tail), rows=0;
     const transcripts=[];
@@ -244,11 +244,9 @@ export class DiagnosticWindows {
     }
     const marker="<!-- blocktok-diagnostic-window:"+group.id+" -->";
     const host="https://apps.itschase.workers.dev";
-    const summary=marker+"\nBlockTok diagnostic intake window beginning "+asTime(group.firstAt)+".\n\n"+
-      "Received "+group.logs+" report batch(es) and "+group.rows+" event(s) before filing.";
-    const privateBody=summary+" Full diagnostics are kept out of this public post.\n\n"+
-      "[Download full diagnostics (.log, Apps admin sign-in required)]("+host+"/api/admin/blocktok/diagnostic-log/"+group.id+")";
-    const body=await this.publicWindowBody(group,summary)??privateBody;
+    const privateBody=marker+"\n\n[Download diagnostics (Apps admin sign-in required)](" +
+      host+"/api/admin/blocktok/diagnostic-log/"+group.id+")";
+    const body=await this.publicWindowBody(group,marker)??privateBody;
     group.sealed=true;
     const save=()=>this.storage.put(key,group);
     const postpone=async(seconds=60)=>{group.retryAt=now+1000*seconds;await save();};

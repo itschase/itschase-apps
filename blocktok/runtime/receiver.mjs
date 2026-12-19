@@ -597,7 +597,8 @@ async function publishV3(request, env, ctx) {
     if (allowed === null) return policyLookupUnavailable();
     if (!allowed) return json({error:"automatic_logging_disabled"},403);
   }
-  if (!env.BLOCKTOK_REPORT_PUBLISHER || !env.GITHUB_ISSUE_CREATE_TOKEN)
+  // A stored receipt acknowledges intake, even while GitHub credentials are unavailable.
+  if (!env.BLOCKTOK_REPORT_PUBLISHER || (!storedAck && !env.GITHUB_ISSUE_CREATE_TOKEN))
     return json({ error: "filing_unavailable" }, 503);
   const marker = await ticketMarker([session ? "session" : "manual", report.blocktok, id].join(":"));
   const target=env.BLOCKTOK_REPORT_PUBLISHER.getByName(marker);

@@ -120,7 +120,7 @@ test("stored acknowledgments are exact durable receipts, distinct from public pu
   f.advance(60_000);
   await f.open().alarm();
   assert.equal(f.posts.length,1);
-  assert.match(f.posts[0].data.body,/Received 2 report batch/);
+  assert.match(f.posts[0].data.body,/Download diagnostics \(Apps admin sign-in required\)/);
   const legacy=await f.open().publish({...first,storedAck:false});
   assert.equal(legacy.status,201);
   assert.deepEqual(await legacy.json(),{published:true,issue:101,sequence:1,digest:first.digest,rows:1});
@@ -143,7 +143,7 @@ test("acknowledges the next window while a sealed predecessor awaits confirmatio
   await f.open().flush();
   assert.equal(f.posts.length,2);
   assert.match(f.posts[1].url,/\/issues\/101\/comments$/);
-  assert.match(f.posts[1].data.body,/Received 2 report batch/);
+  assert.match(f.posts[1].data.body,/Download diagnostics \(Apps admin sign-in required\)/);
 });
 test("accepted logs survive long GitHub outages and are deleted seven days after filing",async t=>{
   const f=fixture(t),batch={...f.batch("stored",1,{events:["one"]}),storedAck:true};
@@ -230,7 +230,7 @@ test("a public-authorized 1.3.5 window files one complete fenced log in the same
   assert.equal(body.split(fence).length,3);
   assert.match(body,/Batch 1 of 2/);assert.match(body,/Batch 2 of 2/);
   assert.equal((body.match(/125 ms \| interruption \| observed/g)??[]).length,2);
-  assert.doesNotMatch(body,/diag-group:|receivedAt|Apps admin sign-in required/);
+  assert.doesNotMatch(body,/diag-group:|receivedAt|Apps admin sign-in required|before filing|intake window beginning|report batch|Complete redacted/);
   assert.ok(!body.includes(publicMarker));
   const first=await (await f.open().publish(publicBatch(f,1))).json();
   const second=await (await f.open().publish(publicBatch(f,2))).json();
@@ -259,7 +259,7 @@ test("an oversized combined public report falls back to the private log without 
   await f.open().publish(publicBatch(f,1,publicReport("1.3.5",600)));
   await f.open().publish(publicBatch(f,2,publicReport("1.3.5",600)));
   await f.open().flush();
-  assert.match(f.posts[0].data.body,/1200 event/);
+  assert.doesNotMatch(f.posts[0].data.body,/before filing|intake window beginning|report batch/);
   assert.match(f.posts[0].data.body,/Apps admin sign-in required/);
   assert.doesNotMatch(f.posts[0].data.body,/Batch 1 of 2|125 ms/);
 });

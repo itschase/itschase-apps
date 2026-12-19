@@ -436,6 +436,11 @@ test("stored ack opt-in never falls through to public publication and is explici
   assert.equal(queued.status,202);
   assert.equal(forwarded.storedAck,true);
   assert.equal(forwarded.report.blocktok,"1.4.0");
+  const githubToken=f.env.GITHUB_ISSUE_CREATE_TOKEN;
+  delete f.env.GITHUB_ISSUE_CREATE_TOKEN;
+  assert.equal((await f.submit(v140,header)).status,202);
+  assert.equal((await f.submit(v140)).status,503);
+  f.env.GITHUB_ISSUE_CREATE_TOKEN=githubToken;
   await f.submit(v140);
   assert.equal(forwarded.storedAck,false);
 });
