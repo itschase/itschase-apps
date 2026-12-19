@@ -9,7 +9,6 @@
   "workers_dev": true,
   "preview_urls": false,
   "keep_vars": true,
-  "triggers": {"crons":["*/5 * * * *"]},
   "services": [{"binding":"BLOCKTOK_CATALOG_PILOT","service":"blocktok-catalog-pilot"}],
   "queues":{"consumers":[
     {"queue":"apps-build-alerts","max_batch_size":1,"max_batch_timeout":1,"max_retries":5,"retry_delay":30,"max_concurrency":1},

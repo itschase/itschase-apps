@@ -25,7 +25,7 @@ export class BlockTokReportPublisher extends DurableObject {
   }
   acceptWindow(batch) {return this.windows.publish(batch);}
   windowStatus() {return this.windows.status();}
-  async processDueWindows() {await this.windows.alarm();return this.windows.status();}
+  recoverWindowsOnce() {return this.windows.recoverOnce();}
   flushWindow() {return this.windows.flush();}
   downloadWindow(id) {return this.windows.log(id);}
   async alarm() {

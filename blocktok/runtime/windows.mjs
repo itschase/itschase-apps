@@ -90,7 +90,13 @@ export class DiagnosticWindows {
     group.persistent=true;
     await this.storage.put({[groupKey(group.id)]:group,[proofKey]:{group:group.id,digest,persistent:true}});
   }
-  status(){return this.within(()=>this.snapshot());}
+  recoverOnce(){return this.within(async()=>{
+    const key="recovered:startup-v1";
+    if(await this.storage.get(key))return;
+    await this.reschedule();
+    await this.storage.put(key,true);
+  });}
+  status(){return this.within(async()=>{await this.reschedule();return this.snapshot();});}
   async snapshot(){
     const groups=[...(await this.storage.list({prefix:"window:"})).values()];
     const pending=groups.filter(group=>!group.issue);

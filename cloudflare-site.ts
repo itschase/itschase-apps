@@ -178,6 +178,7 @@ app.disable("x-powered-by");
 app.listen(3000);
 const expressHandler = httpServerHandler({ port: 3000 });
 
+let diagnosticRecoveryStarted = false;
 function isReceiver(path: string) {
   return path === "/api/blocktok" || path.startsWith("/api/blocktok/")
     || path === "/blocktok/inbox" || path.startsWith("/blocktok/inbox/");
@@ -186,12 +187,6 @@ function isBackend(path: string) {
   return path === "/api" || path.startsWith("/api/") || path === "/auth" || path.startsWith("/auth/");
 }
 export default {
-  async scheduled(_event: unknown, env: SiteEnv) {
-    if(env.BLOCKTOK_DIAGNOSTIC_WINDOWS!=="1" || !env.BLOCKTOK_REPORT_PUBLISHER)return;
-    const queue=(env.BLOCKTOK_REPORT_PUBLISHER as {getByName(name:string):{processDueWindows():Promise<{pendingWindows:number;lastError:string|null}>}}).getByName("diagnostic-windows-v1");
-    const status=await queue.processDueWindows();
-    if(status.lastError)console.warn("BlockTok diagnostic queue still pending",status.pendingWindows,status.lastError);
-  },
   async queue(batch:MessageBatch,env:SiteEnv){
     for(const message of batch.messages){
       try{
@@ -239,6 +234,12 @@ export default {
         }
         const { policy } = await getPolicy(bindings);
         if (policyQuery) ctx.waitUntil(state(bindings).recordSample(pair).catch(() => {}));
+        if (policyQuery && pair==="1.4.0:287" && !diagnosticRecoveryStarted &&
+            bindings.BLOCKTOK_DIAGNOSTIC_WINDOWS==="1" && bindings.BLOCKTOK_REPORT_PUBLISHER) {
+          diagnosticRecoveryStarted=true;
+          const q=(bindings.BLOCKTOK_REPORT_PUBLISHER as {getByName(name:string):{recoverWindowsOnce():Promise<void>}}).getByName("diagnostic-windows-v1");
+          ctx.waitUntil(q.recoverWindowsOnce().catch(()=>{diagnosticRecoveryStarted=false;}));
+        }
         const result = await receiver.fetch(request, Object.assign(Object.create(bindings), {
           BLOCKTOK_MANAGED_POLICY: policy,
           BLOCKTOK_REGISTER_VERIFIED_TEST: policyQuery
